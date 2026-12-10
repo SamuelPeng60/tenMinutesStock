@@ -42,7 +42,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,
 </header>
 
 <style>
-.bar{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+.bar{display:flex;flex-wrap:wrap;gap:8px 8px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
 .seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .seg button,.chip,.btn{font:inherit;font-size:14px;color:var(--ink);background:transparent;border:0;padding:0 11px;min-height:36px;cursor:pointer}
 .seg button+button{border-left:1px solid var(--line)}
@@ -56,7 +56,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,
 .btn.small{min-height:30px;font-size:13px;padding:0 10px}
 button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 .grp{display:flex;gap:6px;flex-wrap:wrap}
-.tool{font:inherit;font-size:14px;color:var(--mute);background:transparent;border:1px solid var(--line);border-radius:8px;padding:0 10px;min-height:36px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.tool{font:inherit;font-size:14px;color:var(--mute);background:transparent;border:1px solid var(--line);border-radius:8px;padding:0 9px;min-height:36px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
 .tool svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
 .tool[aria-pressed=true]{color:#fff;background:#3a2414;border-color:var(--draw)}
 .tool:disabled{opacity:.4;cursor:default}
@@ -73,13 +73,14 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <button class="chip" data-k="ma5" style="--c:var(--ma5)"><i></i>MA5</button>
     <button class="chip" data-k="ma10" style="--c:var(--ma10)"><i></i>MA10</button>
     <button class="chip" data-k="ma20" style="--c:var(--ma20)"><i></i>MA20</button>
-    <button class="chip" data-k="boll" style="--c:var(--boll)"><i></i>布林(20,2)</button>
+    <button class="chip" data-k="boll" title="布林通道 (20, 2)" style="--c:var(--boll)"><i></i>布林</button>
   </div>
   <div class="grp" id="drawTools" role="group" aria-label="畫線">
     <button class="tool" data-tool="trend" title="斜線：按住拖曳，或點兩下決定起點與終點"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14L14 2"/></svg>斜線</button>
     <button class="tool" data-tool="h" title="水平線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8H15"/></svg>水平線</button>
     <button class="tool" data-tool="v" title="垂直線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1V15"/></svg>垂直線</button>
     <button class="tool" id="delLine" disabled title="刪除選取的線（Delete 鍵）">刪除</button>
+    <button class="tool" id="hideLine" aria-pressed="false" title="暫時隱藏所有畫線（快捷鍵 H），再按一次顯示">隱藏線</button>
     <button class="tool" id="clrLine" title="清除所有畫線">清除全部</button>
   </div>
   <button class="btn right" id="latest">回到最新</button>
@@ -353,19 +354,25 @@ let lastKey = '';
 function drawFrame() {
   requestAnimationFrame(drawFrame);
   const W = ts.width(), H = el.clientHeight - ts.height(), rng = ts.getVisibleLogicalRange(), ref = bars.length ? bars[bars.length-1].close : 0;
-  const key = [W, H, rng && rng.from, rng && rng.to, yOf(ref), yOf(ref + 100), bars.length, cfg.iv, cfg.sess, ver, !!tool].join();
+  const key = [W, H, rng && rng.from, rng && rng.to, yOf(ref), yOf(ref + 100), bars.length, cfg.iv, cfg.sess, ver, !!tool, hideLines].join();
   if (key === lastKey) return; lastKey = key;
   layer.setAttribute('width', W); layer.setAttribute('height', H);
   layer.classList.toggle('on', !!tool);
   layer.textContent = '';
   mk('rect', { width: W, height: H, fill: 'transparent' });
   if (!bars.length) return;
-  for (const d of drawings) drawOne(d, W, H, false);
+  if (!hideLines) for (const d of drawings) drawOne(d, W, H, false);
   if (draft && draft.b) drawOne(draft, W, H, true);
 }
 requestAnimationFrame(drawFrame);
 const changed = () => { ver++; $('delLine').disabled = !sel; };
-function setTool(t) { tool = t; draft = null; for (const b of $('drawTools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === t); changed(); }
+let hideLines = false; // 暫時隱藏（不存檔，重新整理會恢復顯示）
+function setHidden(h) {
+  hideLines = h; if (h) sel = null;
+  const b = $('hideLine'); b.setAttribute('aria-pressed', h); b.textContent = h ? `顯示線${drawings.length ? `（${drawings.length}）` : ''}` : '隱藏線';
+  changed();
+}
+function setTool(t) { if (t && hideLines) setHidden(false); /* 要畫新線時自動顯示 */ tool = t; draft = null; for (const b of $('drawTools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === t); changed(); }
 function commit(d) { d.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6); drawings.push(d); sel = d.id; saveDraw(); setTool(null); }
 layer.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
@@ -404,10 +411,12 @@ const delSel = () => { if (!sel) return; drawings = drawings.filter(d => d.id !=
 $('drawTools').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.tool) setTool(tool === b.dataset.tool ? null : b.dataset.tool);
   else if (b.id === 'delLine') delSel();
+  else if (b.id === 'hideLine') setHidden(!hideLines);
   else if (b.id === 'clrLine' && drawings.length && confirm(`清除全部 ${drawings.length} 條線？`)) { drawings = []; sel = null; saveDraw(); changed(); } });
 window.addEventListener('keydown', e => {
   if (e.target.closest && e.target.closest('input,textarea')) return;
   if (e.key === 'Escape') { setTool(null); if (sel) { sel = null; changed(); } }
+  if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) setHidden(!hideLines);
   if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); delSel(); }
 });
 
