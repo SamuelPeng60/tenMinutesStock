@@ -1,0 +1,12 @@
+# 執行時產生的資料
+taifex_1m.json
+*.tmp
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 金鑰
+.env
