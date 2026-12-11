@@ -61,6 +61,14 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 .tool[aria-pressed=true]{color:#fff;background:#3a2414;border-color:var(--draw)}
 .tool:disabled{opacity:.4;cursor:default}
 .tool:not(:disabled):hover,.chip:hover,.btn:hover{color:var(--ink)}
+.presets{position:relative}
+.pop{position:absolute;left:0;top:calc(100% + 6px);z-index:10;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px;min-width:300px;box-shadow:0 8px 24px #0009}
+.pop[hidden]{display:none}
+.pop .slot{display:flex;align-items:center;gap:6px}
+.pop .slot span{flex:1;font-size:13px;white-space:nowrap}
+.pop .slot small{color:var(--mute);margin-left:4px}
+.pop .tool{min-height:30px;font-size:13px;padding:0 8px}
+.pop .hint{font-size:12px;color:var(--mute);margin:2px 2px 0}
 </style>
 <nav class="bar" aria-label="圖表設定">
   <div class="seg" id="sessSeg" role="group" aria-label="盤別">
@@ -82,6 +90,10 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <button class="tool" id="delLine" disabled title="刪除選取的線（Delete 鍵）">刪除</button>
     <button class="tool" id="hideLine" aria-pressed="false" title="暫時隱藏所有畫線（快捷鍵 H），再按一次顯示">隱藏線</button>
     <button class="tool" id="clrLine" title="清除所有畫線">清除全部</button>
+    <div class="presets">
+      <button class="tool" id="presetBtn" aria-expanded="false" aria-controls="presetPop" title="把目前所有畫線存成自訂線圖，之後一鍵載入">線圖 ▾</button>
+      <div class="pop" id="presetPop" hidden role="dialog" aria-label="自訂線圖"></div>
+    </div>
   </div>
   <button class="btn right" id="latest">回到最新</button>
 </nav>
@@ -413,7 +425,48 @@ $('drawTools').addEventListener('click', e => { const b = e.target.closest('butt
   else if (b.id === 'delLine') delSel();
   else if (b.id === 'hideLine') setHidden(!hideLines);
   else if (b.id === 'clrLine' && drawings.length && confirm(`清除全部 ${drawings.length} 條線？`)) { drawings = []; sel = null; saveDraw(); changed(); } });
+// ---------- 自訂線圖：三組，存在瀏覽器 localStorage（關掉 server 或瀏覽器都還在） ----------
+const PKEY = 'txf-draw-presets-v1', NSLOT = 3;
+let presets = []; try { presets = JSON.parse(localStorage.getItem(PKEY)) || []; } catch {}
+const savePresets = () => { try { localStorage.setItem(PKEY, JSON.stringify(presets)); } catch { alert('儲存失敗：瀏覽器儲存空間無法使用'); } };
+const fmtTime = ms => { const d = new Date(ms), p = n => String(n).padStart(2, '0'); return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+function renderPresets() {
+  let h = '';
+  for (let i = 0; i < NSLOT; i++) {
+    const s = presets[i];
+    h += `<div class="slot"><span>自訂線圖${i + 1}<small>${s ? `${s.lines.length} 條 · ${fmtTime(s.at)}` : '（空）'}</small></span>`
+      + `<button class="tool" data-act="load" data-i="${i}" ${s ? '' : 'disabled'}>載入</button>`
+      + `<button class="tool" data-act="save" data-i="${i}">儲存</button>`
+      + `<button class="tool" data-act="del" data-i="${i}" ${s ? '' : 'disabled'}>刪除</button></div>`;
+  }
+  $('presetPop').innerHTML = h + '<p class="hint">儲存：把目前畫面上所有線存進這一組。載入：用這一組取代目前的線。</p>';
+}
+function showPresets(open) { const pop = $('presetPop'); pop.hidden = !open; $('presetBtn').setAttribute('aria-expanded', open); if (open) renderPresets(); }
+$('presetBtn').addEventListener('click', e => { e.stopPropagation(); showPresets($('presetPop').hidden); });
+document.addEventListener('pointerdown', e => { if (!$('presetPop').hidden && !e.target.closest('.presets')) showPresets(false); });
+$('presetPop').addEventListener('click', e => {
+  e.stopPropagation();
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const i = +b.dataset.i, s = presets[i], name = `自訂線圖${i + 1}`;
+  if (b.dataset.act === 'save') {
+    if (!drawings.length) return alert('目前沒有任何畫線可以儲存');
+    if (s && !confirm(`${name} 已有 ${s.lines.length} 條線，要用目前的 ${drawings.length} 條覆蓋嗎？`)) return;
+    presets[i] = { at: Date.now(), lines: JSON.parse(JSON.stringify(drawings)) };
+    savePresets();
+  } else if (b.dataset.act === 'load' && s) {
+    if (drawings.length && !confirm(`載入 ${name} 會取代目前畫面上的 ${drawings.length} 條線，確定嗎？`)) return;
+    drawings = JSON.parse(JSON.stringify(s.lines)); sel = null; saveDraw(); setTool(null);
+    if (hideLines) setHidden(false); else changed();
+    showPresets(false); return;
+  } else if (b.dataset.act === 'del' && s) {
+    if (!confirm(`刪除 ${name}（${s.lines.length} 條線）？目前畫面上的線不受影響。`)) return;
+    presets[i] = null; savePresets();
+  }
+  renderPresets();
+});
+
 window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !$('presetPop').hidden) return showPresets(false);
   if (e.target.closest && e.target.closest('input,textarea')) return;
   if (e.key === 'Escape') { setTool(null); if (sel) { sel = null; changed(); } }
   if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) setHidden(!hideLines);
