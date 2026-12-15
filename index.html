@@ -74,6 +74,12 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 .cpop button{width:32px;height:32px;border-radius:8px;border:2px solid transparent;cursor:pointer;padding:0}
 .cpop button[aria-pressed=true]{border-color:#fff}
 .cpop .hint{flex-basis:100%}
+.dd{position:relative}
+.ddm{position:absolute;left:0;top:calc(100% + 6px);z-index:20;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px;box-shadow:0 8px 24px #0009}
+.ddm[hidden]{display:none!important}
+#inds.ddm{flex-direction:column;align-items:stretch;min-width:150px}
+#drawTools.ddm{display:flex;flex-direction:column;gap:8px;width:max-content}
+#drawTools .row{display:flex;gap:6px}
 </style>
 <nav class="bar" aria-label="圖表設定">
   <div class="seg" id="sessSeg" role="group" aria-label="盤別">
@@ -82,18 +88,27 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
   <div class="seg" id="ivSeg" role="group" aria-label="週期">
     <button data-v="1">1分K</button><button data-v="2">2分K</button><button data-v="10">10分K</button><button data-v="60">60分K</button><button data-v="1440">日K</button>
   </div>
-  <div class="grp" id="inds" role="group" aria-label="指標">
+  <div class="dd">
+  <button class="btn" id="indBtn" aria-expanded="false" aria-controls="inds">指標 ▾</button>
+  <div class="grp ddm" id="inds" role="group" aria-label="指標" hidden>
     <button class="chip" data-k="ma5" style="--c:var(--ma5)"><i></i>MA5</button>
     <button class="chip" data-k="ma10" style="--c:var(--ma10)"><i></i>MA10</button>
     <button class="chip" data-k="ma20" style="--c:var(--ma20)"><i></i>MA20</button>
     <button class="chip" data-k="boll" title="布林通道 (20, 2)" style="--c:var(--boll)"><i></i>布林</button>
     <button class="chip" data-k="vp" title="價量分布：畫面上 K 棒每個價位的成交量（由 1 分 K 估算）。藍＝收漲、黃＝收跌，亮色為 70% 價值區，紅線為最大量價位 POC" style="--c:var(--vpUp)"><i></i>價量</button>
   </div>
-  <div class="grp" id="drawTools" role="group" aria-label="畫線">
+  </div>
+  <div class="dd">
+  <button class="btn" id="drawBtn" aria-expanded="false" aria-controls="drawTools" aria-pressed="false">畫線 ▾</button>
+  <div class="ddm" id="drawTools" role="group" aria-label="畫線" hidden>
+    <div class="row">
     <button class="tool" data-tool="trend" title="斜線：按住拖曳，或點兩下決定起點與終點"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 14L14 2"/></svg>斜線</button>
+    <button class="tool" data-tool="chan" title="雙斜線：在 K 棒上端附近按下會吸附最高點、另一條平行線出現在最低點（在下端按則相反），拖曳決定斜率。選取後：拖中間色帶兩條一起移動、拖單條線各自移動、拖端點改斜率並保持平行"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 10L10 1M6 15L15 6"/></svg>雙斜線</button>
     <button class="tool" data-tool="h" title="水平線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8H15"/></svg>水平線</button>
     <button class="tool" data-tool="v" title="垂直線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1V15"/></svg>垂直線</button>
     <button class="tool" data-tool="rect" title="框框：按住拖曳，或點兩下決定兩個對角；選取後拖四個角可調整大小"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1"/></svg>框框</button>
+    </div>
+    <div class="row">
     <div class="colors">
       <button class="tool" id="colorBtn" aria-expanded="false" aria-controls="colorPop" title="畫線顏色"><span class="sw" id="colorSw"></span>顏色 ▾</button>
       <div class="pop cpop" id="colorPop" hidden role="dialog" aria-label="畫線顏色"></div>
@@ -101,16 +116,53 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <button class="tool" id="delLine" disabled title="刪除選取的線（Delete 鍵）">刪除</button>
     <button class="tool" id="hideLine" aria-pressed="false" title="暫時隱藏所有畫線（快捷鍵 H），再按一次顯示">隱藏線</button>
     <button class="tool" id="clrLine" title="清除所有畫線">清除全部</button>
-    <div class="presets">
-      <button class="tool" id="presetBtn" aria-expanded="false" aria-controls="presetPop" title="把目前所有畫線存成自訂線圖，之後一鍵載入">線圖 ▾</button>
-      <div class="pop" id="presetPop" hidden role="dialog" aria-label="自訂線圖"></div>
     </div>
   </div>
+  </div>
+  <div class="presets">
+    <button class="btn" id="presetBtn" aria-expanded="false" aria-controls="presetPop" title="把目前所有畫線存成自訂線圖，之後一鍵載入">線圖 ▾</button>
+    <div class="pop" id="presetPop" hidden role="dialog" aria-label="自訂線圖"></div>
+  </div>
   <button class="btn right" id="latest">回到最新</button>
+  <button class="btn" id="flowBtn" aria-pressed="false" aria-controls="flow" title="顯示大單面板：單次取樣成交口數超過門檻的時間、方向、口數、價格">大單</button>
 </nav>
+<style>
+.dlg{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:18px 20px;max-width:min(360px,calc(100vw - 32px));box-shadow:0 12px 32px #000a}
+.dlg::backdrop{background:#000a}
+.dlg p{margin:0 0 16px;font-size:15px}
+.dlg .row{display:flex;justify-content:flex-end;gap:8px}
+.dlg .danger{color:#fff;background:#7f1d1d;border-color:var(--up)}
+</style>
+<dialog class="dlg" id="clrDlg" aria-labelledby="clrMsg">
+  <form method="dialog">
+    <p id="clrMsg"></p>
+    <div class="row"><button class="tool" value="cancel" autofocus>取消</button><button class="tool danger" value="ok">全部清除</button></div>
+  </form>
+</dialog>
 
 <style>
+.body{flex:1;display:flex;min-height:300px}
 .wrap{position:relative;flex:1;min-height:300px}
+.btn[aria-pressed=true]{color:#fff;background:#1f2b38}
+.flow{width:250px;flex:none;display:flex;flex-direction:column;border-left:1px solid var(--line);background:var(--panel);font-size:13px}
+.flow[hidden]{display:none}
+.flow header{display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.flow h2{font-size:14px;margin:0;flex:1}
+.flow h2 small{color:var(--mute);font-weight:400;margin-left:4px}
+.flow label{color:var(--mute);display:flex;align-items:center;gap:4px}
+.flow input{width:52px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:3px 5px}
+.flow .sum{display:flex;justify-content:space-between;gap:6px;padding:7px 10px;border-bottom:1px solid var(--line)}
+.flow .sum b{font-weight:600}
+.flow .list{flex:1;overflow-y:auto;min-height:0}
+.flow table{width:100%;border-collapse:collapse}
+.flow th{position:sticky;top:0;background:var(--panel);color:var(--mute);font-weight:400;text-align:right;padding:5px 10px;border-bottom:1px solid var(--line)}
+.flow td{text-align:right;padding:3px 10px}
+.flow th:first-child,.flow td:first-child{text-align:left}
+.flow tr.new td{animation:flash 1.2s}
+@keyframes flash{from{background:#2a3644}}
+.flow .empty-msg{color:var(--mute);padding:14px 10px}
+.flow .hint{color:var(--mute);font-size:11.5px;padding:7px 10px;border-top:1px solid var(--line);margin:0}
+@media (max-width:700px){.body{flex-direction:column}.flow{width:auto;height:220px;border-left:0;border-top:1px solid var(--line)}}
 #chart{position:absolute;inset:0}
 .legend{position:absolute;left:12px;top:8px;z-index:3;pointer-events:none;font-size:12.5px;display:flex;flex-direction:column;gap:2px;text-shadow:0 1px 2px #000}
 .legend .row{display:flex;gap:10px;flex-wrap:wrap}
@@ -122,9 +174,11 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 #drawLayer.on{pointer-events:all;cursor:crosshair}
 #drawLayer .hit{pointer-events:stroke;cursor:move}
 #drawLayer .hdl{pointer-events:all;cursor:grab}
-#drawLayer.on .hit,#drawLayer.on .hdl{pointer-events:none}
+#drawLayer .band{pointer-events:fill;cursor:move}
+#drawLayer.on .hit,#drawLayer.on .hdl,#drawLayer.on .band{pointer-events:none}
 #drawLayer text{font:600 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#1a0f06}
 </style>
+<div class="body">
 <main class="wrap">
   <div id="chart"></div>
   <canvas id="vpLayer" aria-hidden="true"></canvas>
@@ -133,6 +187,13 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
   <div class="empty" id="empty">此盤別目前沒有資料</div>
   <div class="note" id="note"></div>
 </main>
+<aside class="flow" id="flow" hidden aria-label="大單">
+  <header><h2>大單<small>估計</small></h2><label>≥ <input id="bigMin" type="number" min="1" step="1" inputmode="numeric" aria-label="大單門檻（口）"> 口</label></header>
+  <div class="sum num" id="flowSum"></div>
+  <div class="list" id="flowList"></div>
+  <p class="hint" id="flowHint"></p>
+</aside>
+</div>
 
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 <script>
@@ -312,7 +373,9 @@ function syncUI() {
   for (const b of $('sessSeg').children) b.setAttribute('aria-pressed', b.dataset.v === cfg.sess);
   for (const b of $('ivSeg').children) b.setAttribute('aria-pressed', +b.dataset.v === cfg.iv);
   chart.applyOptions({ timeScale: { timeVisible: cfg.iv !== DAILY } });
-  for (const b of $('inds').children) { const on = !!cfg.ind[b.dataset.k]; b.setAttribute('aria-pressed', on); indSeries[b.dataset.k].forEach(s => s.applyOptions({ visible: on })); }
+  let nOn = 0;
+  for (const b of $('inds').children) { const on = !!cfg.ind[b.dataset.k]; nOn += on; b.setAttribute('aria-pressed', on); indSeries[b.dataset.k].forEach(s => s.applyOptions({ visible: on })); }
+  $('indBtn').textContent = `指標${nOn ? `（${nOn}）` : ''} ▾`;
 }
 $('sessSeg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; cfg.sess = v; save(); syncUI(); renderAll(true); });
 $('ivSeg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; cfg.iv = +v; save(); syncUI(); renderAll(true); });
@@ -363,7 +426,7 @@ const mk = (tag, attrs, parent = layer) => { const n = document.createElementNS(
 const BOX = css('--up');
 const PALETTE = ['#fb923c', '#ef4444', '#facc15', '#22c55e', '#22d3ee', '#3b82f6', '#a855f7', '#ec4899', '#e5e7eb', '#94a3b8'];
 const CKEY = 'txf-draw-colors-v1';
-let pen = { trend: DCOL, h: DCOL, v: DCOL, rect: BOX };
+let pen = { trend: DCOL, chan: DCOL, h: DCOL, v: DCOL, rect: BOX };
 try { pen = { ...pen, ...(JSON.parse(localStorage.getItem(CKEY)) || {}) }; } catch {}
 const savePen = () => { try { localStorage.setItem(CKEY, JSON.stringify(pen)); } catch {} };
 const colorOf = d => d.color || (d.id ? (d.type === 'rect' ? BOX : DCOL) : pen[d.type]); // 舊的線沒存顏色 → 預設色；畫到一半的草稿 → 目前筆色
@@ -390,8 +453,26 @@ function drawBox(d, isDraft) { // 框框：有顏色的邊、同色淡底，上�
     mk('rect', { x: cx - 5, y: cy - 5, width: 10, height: 10, fill: 'var(--bg)', stroke: col, 'stroke-width': 2, class: 'hdl', 'data-id': d.id, 'data-r': r });
   }
 }
+// 雙斜線：a→b 是第一條，c→d 是平行的第二條（畫的時候還沒有 c、d，用 off 價差算出來）
+const chanCD = d => d.c ? [d.c, d.d] : [{ t: d.a.t, p: +(d.a.p + d.off).toFixed(1) }, { t: d.b.t, p: +(d.b.p + d.off).toFixed(1) }];
+function drawChan(d, isDraft) {
+  const on = d.id === sel || isDraft, col = colorOf(d), [c, e] = chanCD(d);
+  const P = { a: d.a, b: d.b, c, d: e }, X = {}, Y = {};
+  for (const k in P) { X[k] = xOf(P[k].t); Y[k] = yOf(P[k].p); if (X[k] == null || Y[k] == null) return; }
+  // 中間色帶：選取時才能拖（兩條一起移動），沒選取時不擋住圖表的拖曳
+  mk('polygon', { points: ['a', 'b', 'd', 'c'].map(k => `${X[k]},${Y[k]}`).join(' '), fill: rgba(col, on ? 0.12 : 0.06),
+    ...(on && !isDraft ? { class: 'band', 'data-id': d.id, 'data-r': 'band' } : {}) });
+  for (const [p, q, r] of [['a', 'b', 'L1'], ['c', 'd', 'L2']]) {
+    const xy = { x1: X[p], y1: Y[p], x2: X[q], y2: Y[q] };
+    mk('line', { ...xy, stroke: col, 'stroke-width': on ? 2 : 1.5, 'stroke-dasharray': isDraft ? '5 4' : '' });
+    if (!isDraft) mk('line', { ...xy, stroke: 'transparent', 'stroke-width': 14, class: 'hit', 'data-id': d.id, 'data-r': r });
+  }
+  if (on && !isDraft) for (const k in P)
+    mk('circle', { cx: X[k], cy: Y[k], r: 5, fill: 'var(--bg)', stroke: col, 'stroke-width': 2, class: 'hdl', 'data-id': d.id, 'data-r': k });
+}
 function drawOne(d, W, H, isDraft) {
   if (d.type === 'rect') return drawBox(d, isDraft);
+  if (d.type === 'chan') return drawChan(d, isDraft);
   const on = d.id === sel || isDraft, dash = isDraft ? '5 4' : '', col = colorOf(d);
   let x1, y1, x2, y2;
   if (d.type === 'trend') { x1 = xOf(d.a.t); y1 = yOf(d.a.p); x2 = xOf(d.b.t); y2 = yOf(d.b.p); }
@@ -449,7 +530,11 @@ function setHidden(h) {
   const b = $('hideLine'); b.setAttribute('aria-pressed', h); b.textContent = h ? `顯示線${drawings.length ? `（${drawings.length}）` : ''}` : '隱藏線';
   changed();
 }
-function setTool(t) { if (t && hideLines) setHidden(false); /* 要畫新線時自動顯示 */ tool = t; draft = null; for (const b of $('drawTools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === t); changed(); }
+function setTool(t) { if (t && hideLines) setHidden(false); /* 要畫新線時自動顯示 */ tool = t; draft = null; for (const b of $('drawTools').querySelectorAll('[data-tool]')) b.setAttribute('aria-pressed', b.dataset.tool === t);
+  const tb = t && $('drawTools').querySelector(`[data-tool="${t}"]`), db = $('drawBtn'); // 畫線按鈕顯示目前工具
+  db.textContent = tb ? `畫線：${tb.textContent.trim()} ▾` : '畫線 ▾'; db.setAttribute('aria-pressed', !!tb);
+  changed(); }
+const finish = ({ type, a, b, off }) => { const d = { type, a, b }; if (type === 'chan') [d.c, d.d] = chanCD({ a, b, off }); return d; };
 function commit(d) { d.color = pen[d.type]; d.id =Date.now().toString(36) + Math.random().toString(36).slice(2, 6); drawings.push(d); sel = d.id; saveDraw(); setTool(null); }
 layer.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
@@ -457,8 +542,13 @@ layer.addEventListener('pointerdown', e => {
   if (tool) {
     const pt = ptOf(e); if (!pt) return;
     if (tool === 'h' || tool === 'v') return commit({ type: tool, a: { t: pt.t, p: pt.p } });
-    if (draft) { draft.b = { t: pt.t, p: pt.p }; const { type, a, b } = draft; return commit({ type, a, b }); } // 第二次點擊
-    draft = { type: tool, a: { t: pt.t, p: pt.p }, b: { t: pt.t, p: pt.p } };
+    if (draft) { draft.b = { t: pt.t, p: pt.p }; return commit(finish(draft)); } // 第二次點擊
+    if (tool === 'chan') { // 起點吸附到這根 K 棒較近的最高或最低點，另一條平行線放在另一端
+      const k = bars[pt.l]; if (!k) return;
+      const r = layer.getBoundingClientRect(), y = e.clientY - r.top, nearHi = Math.abs(yOf(k.high) - y) <= Math.abs(yOf(k.low) - y);
+      const p0 = nearHi ? k.high : k.low;
+      draft = { type: 'chan', a: { t: pt.t, p: p0 }, b: { t: pt.t, p: p0 }, off: nearHi ? k.low - k.high : k.high - k.low };
+    } else draft = { type: tool, a: { t: pt.t, p: pt.p }, b: { t: pt.t, p: pt.p } };
     drag = { mode: 'draw', x0: e.clientX, y0: e.clientY }; changed(); return;
   }
   const id = e.target.dataset && e.target.dataset.id; if (!id) return;
@@ -466,10 +556,21 @@ layer.addEventListener('pointerdown', e => {
   sel = id; drag = { mode: e.target.dataset.r, d, start: ptOf(e, false), orig: JSON.parse(JSON.stringify(d)) }; changed();
 });
 window.addEventListener('pointermove', e => {
-  if ((tool === 'trend' || tool === 'rect') && draft) { const pt = ptOf(e); if (pt) { draft.b = { t: pt.t, p: pt.p }; changed(); } return; }
+  if ((tool === 'trend' || tool === 'rect' || tool === 'chan') && draft) { const pt = ptOf(e); if (pt) { draft.b = { t: pt.t, p: pt.p }; changed(); } return; }
   if (!drag || drag.mode === 'draw' || !drag.start) return;
   const { d, orig, start, mode } = drag;
-  if (mode === 'a' || mode === 'b') { const pt = ptOf(e); if (pt) d[mode] = { t: pt.t, p: pt.p }; }
+  const shift = (q, dl, dp) => ({ t: lToT(tToL(q.t) + dl), p: +(q.p + dp).toFixed(1) });
+  if (d.type === 'chan') {
+    if (mode.length === 1) { // 端點：這個點跟著滑鼠（會吸附高低點），另一條線對應的端點移動一樣多 → 保持平行
+      const pt = ptOf(e); if (!pt) return;
+      const pair = { a: 'c', b: 'd', c: 'a', d: 'b' }[mode], dl = tToL(pt.t) - tToL(orig[mode].t), dp = pt.p - orig[mode].p;
+      d[mode] = { t: pt.t, p: pt.p }; d[pair] = shift(orig[pair], dl, dp);
+    } else { // 色帶：兩條一起；單條線：只動那一條
+      const pt = ptOf(e, false); if (!pt) return;
+      const dl = Math.round(pt.lr - start.lr), dp = pt.p - start.p;
+      for (const k of mode === 'band' ? 'abcd' : mode === 'L1' ? 'ab' : 'cd') d[k] = shift(orig[k], dl, dp);
+    }
+  } else if (mode === 'a' || mode === 'b') { const pt = ptOf(e); if (pt) d[mode] = { t: pt.t, p: pt.p }; }
   else if (mode.length === 2) { const pt = ptOf(e); // 框框的角：時間改 mode[0] 那個點，價格改 mode[1] 那個點
     if (pt) { d[mode[0]] = { ...d[mode[0]], t: pt.t }; d[mode[1]] = { ...d[mode[1]], p: pt.p }; } }
   else { const pt = ptOf(e, false); if (!pt) return;
@@ -481,7 +582,7 @@ window.addEventListener('pointermove', e => {
 window.addEventListener('pointerup', e => {
   if (!drag) return;
   if (drag.mode === 'draw') { // 拖曳超過 5px 就完成；否則等第二次點擊
-    if (draft && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 5) { const { type, a, b } = draft; commit({ type, a, b }); }
+    if (draft && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 5) commit(finish(draft));
   } else saveDraw();
   drag = null;
 });
@@ -491,7 +592,22 @@ $('drawTools').addEventListener('click', e => { const b = e.target.closest('butt
   if (b.dataset.tool) setTool(tool === b.dataset.tool ? null : b.dataset.tool);
   else if (b.id === 'delLine') delSel();
   else if (b.id === 'hideLine') setHidden(!hideLines);
-  else if (b.id === 'clrLine' && drawings.length && confirm(`清除全部 ${drawings.length} 條線？`)) { drawings = []; sel = null; saveDraw(); changed(); } });
+  else if (b.id === 'clrLine' && drawings.length) askClear();
+  if (b.dataset.tool || b.id === 'delLine' || b.id === 'hideLine' || b.id === 'clrLine') openDD(null); }); // 選好就收起來
+// ---------- 工具列下拉選單：指標、畫線（同時只開一個，點外面或按 Esc 收起） ----------
+const DDS = ['inds', 'drawTools'];
+function openDD(id) { for (const m of DDS) { const on = m === id; $(m).hidden = !on; $(m).previousElementSibling.setAttribute('aria-expanded', on); }
+  if (id !== 'drawTools') showColors(false); }
+for (const m of DDS) $(m).previousElementSibling.addEventListener('click', e => { e.stopPropagation(); showPresets(false); openDD($(m).hidden ? m : null); });
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.dd') && !e.target.closest('dialog')) openDD(null); });
+// 清除全部：用頁面內的對話框確認（瀏覽器的 confirm 可能被勾選「不要再顯示」而直接跳過），預設焦點在「取消」
+function askClear() {
+  const d = $('clrDlg');
+  $('clrMsg').textContent = `確定要清除全部 ${drawings.length} 條線嗎？清除後無法復原。`;
+  d.returnValue = '';
+  d.onclose = () => { if (d.returnValue === 'ok') { drawings = []; sel = null; saveDraw(); changed(); } };
+  d.showModal();
+}
 // ---------- 自訂線圖：三組，存在瀏覽器 localStorage（關掉 server 或瀏覽器都還在） ----------
 const PKEY = 'txf-draw-presets-v1', NSLOT = 3;
 let presets = []; try { presets = JSON.parse(localStorage.getItem(PKEY)) || []; } catch {}
@@ -533,8 +649,10 @@ $('presetPop').addEventListener('click', e => {
 });
 
 window.addEventListener('keydown', e => {
+  if ($('clrDlg').open) return;
   if (e.key === 'Escape' && !$('presetPop').hidden) return showPresets(false);
   if (e.key === 'Escape' && !$('colorPop').hidden) return showColors(false);
+  if (e.key === 'Escape' && DDS.some(m => !$(m).hidden)) return openDD(null);
   if (e.target.closest && e.target.closest('input,textarea')) return;
   if (e.key === 'Escape') { setTool(null); if (sel) { sel = null; changed(); } }
   if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) setHidden(!hideLines);
@@ -649,11 +767,12 @@ async function syncQuote() { // 參考價 + 用伺服器提供的期交所時間
   const t0 = Date.now(), q = await getJSON('api/quote');
   if (!q) return;
   if (q.ref) refPx = q.ref;
+  if (q.poll) pollSec = q.poll;
   if (q.now) skewMs = q.now * 1000 - (t0 + Date.now()) / 2;
 }
 // 載入 K 線。first=false 時保持目前畫面位置（以最右邊為準）
 async function loadData(first) {
-  const [r] = await Promise.all([fetch('api/kbars?days=3', { cache: 'no-store' }).catch(() => null), syncQuote(),
+  const [r] = await Promise.all([fetch('api/kbars?days=3', { cache: 'no-store' }).catch(() => null), syncQuote(), loadFlow(),
     getJSON('api/daily').then(x => { if (Array.isArray(x)) daily = x; })]);
   if (!r || !r.ok) return false;
   const taifex = r.headers.get('X-Source') === 'taifex';
@@ -663,7 +782,7 @@ async function loadData(first) {
   const sawAll = !rng || rng.from <= 0; // 原本整份資料都在畫面內（例如背景補資料前）→ 用預設畫面
   base = d; renderAll(sawAll);
   if (!sawAll) { const k = bars.length - oldN; ts.setVisibleLogicalRange({ from: rng.from + k, to: rng.to + k }); }
-  if (first) $('note').textContent = taifex ? '期交所公開資料，每 3 秒即時更新' : '';
+  if (first) $('note').textContent = taifex ? `期交所公開資料，每 ${pollSec} 秒即時更新` : '';
   return true;
 }
 async function tryLive() {
@@ -681,9 +800,45 @@ let wsDelay = 1000;
 function connectWS() {
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + location.pathname.replace(/[^/]*$/, '') + 'ws');
   ws.onopen = () => { wsDelay = 1000; setMode(srcLabel, true); };
-  ws.onmessage = e => { try { const x = JSON.parse(e.data); if (x.reload) loadData(false); else if (x.ref) { refPx = x.ref; header(); } else if (x.fix) applyFix(x.fix); else applyTick(x.t, x.p, x.v); } catch {} };
+  ws.onmessage = e => { try { const x = JSON.parse(e.data); if (x.reload) loadData(false); else if (x.ref) { refPx = x.ref; header(); } else if (x.fix) applyFix(x.fix); else { applyTick(x.t, x.p, x.v); addFlow(x); } } catch {} };
   ws.onclose = () => { setMode('重新連線中…', false); setTimeout(connectWS, wsDelay); wsDelay = Math.min(wsDelay*2, 30000); };
 }
+
+// ---------- 大單面板 ----------
+// 免 API 版：每次取樣（約 2 秒）的成交量合計 + 伺服器推估的方向，不是真正的單筆大單。
+// 換成 Shioaji 版後，每筆 tick 的口數就是真的單筆成交（方向之後再接內外盤）。
+let flow = [], pollSec = 2, flowNewT = 0;
+if (!(cfg.big >= 1)) cfg.big = 30;
+const hms = t => { const d = new Date(t*1000), p = n => String(n).padStart(2, '0'); return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`; };
+const SIDE = { 1: ['買 ▲', 'up'], [-1]: ['賣 ▼', 'dn'], 0: ['—', ''] };
+function renderFlow() {
+  if ($('flow').hidden) return;
+  const big = flow.filter(x => x.v >= cfg.big);
+  let buy = 0, sell = 0; for (const x of big) { if (x.s > 0) buy += x.v; else if (x.s < 0) sell += x.v; }
+  const net = buy - sell, cls = n => n > 0 ? 'up' : n < 0 ? 'dn' : '';
+  $('flowSum').innerHTML = `<span>買 <b class="up">${buy}</b></span><span>賣 <b class="dn">${sell}</b></span><span>淨 <b class="${cls(net)}">${net > 0 ? '+' : ''}${net}</b></span>`;
+  const rows = big.slice(-300).reverse();
+  $('flowList').innerHTML = rows.length
+    ? '<table class="num"><thead><tr><th>時間</th><th>方向</th><th>口數</th><th>價格</th></tr></thead><tbody>'
+      + rows.map(x => { const [txt, c] = SIDE[x.s] || SIDE[0];
+          return `<tr${x.t === flowNewT ? ' class="new"' : ''}><td>${hms(x.t)}</td><td class="${c}">${txt}</td><td class="${c}">${x.v}</td><td>${x.p.toLocaleString()}</td></tr>`; }).join('')
+      + '</tbody></table>'
+    : `<p class="empty-msg">本盤還沒有 ≥ ${cfg.big} 口的成交</p>`;
+  $('flowHint').textContent = `本盤累計。每 ${pollSec} 秒取樣一次，口數是這段時間的合計（可能是多筆小單）；方向由成交價對比上一刻的買賣價推估。伺服器重開後從頭累積。`;
+}
+function addFlow(x) {
+  if (!x.v) return;
+  const last = flow[flow.length - 1];
+  if (last && sessionStart(x.t) !== sessionStart(last.t)) flow = []; // 換盤就清空
+  flow.push({ t: x.t, p: x.p, v: x.v, s: x.s || 0 });
+  if (x.v >= cfg.big) { flowNewT = x.t; renderFlow(); flowNewT = 0; }
+}
+async function loadFlow() { const x = await getJSON('api/flow'); if (Array.isArray(x)) { flow = x; renderFlow(); } }
+function setFlow(on) { cfg.flow = on; save(); $('flow').hidden = !on; $('flowBtn').setAttribute('aria-pressed', on); renderFlow(); }
+$('flowBtn').addEventListener('click', () => setFlow(!cfg.flow));
+$('bigMin').value = cfg.big;
+$('bigMin').addEventListener('input', e => { const n = Math.floor(+e.target.value); if (n >= 1) { cfg.big = n; save(); renderFlow(); } });
+setFlow(!!cfg.flow);
 
 function gauss() { let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2*Math.log(u)) * Math.cos(2*Math.PI*v); }
 function startDemo() {

@@ -13,7 +13,7 @@
 2. 日 K：期交所每日交易行情，最近 4 個月同時抓，回傳最近 50 根。啟動時抓，約 1.5 秒。
 3. 更早的 1 分 K：期交所「前 30 個交易日期貨每筆成交資料」下載檔，一個檔約 5 秒，
    所以放在背景下載，補完再通知瀏覽器重新載入。存在 taifex_1m.json，之後只補新的日子。
-4. 即時：每 3 秒抓一次行情資訊網報價推給瀏覽器；每分鐘再用 1 分 K 校正已收完的 K 棒高低點。
+4. 即時：每 2 秒抓一次行情資訊網報價推給瀏覽器；每分鐘再用 1 分 K 校正已收完的 K 棒高低點。
 
 行情資訊網不是正式公開的 API，期交所改版就可能失效。
 
@@ -42,7 +42,7 @@ MIS = "https://mis.taifex.com.tw/futures/api/"
 TICK_ZIP = "https://www.taifex.com.tw/file/taifex/Dailydownload/DailydownloadCSV/Daily_{:%Y_%m_%d}.zip"
 DAILY_URL = "https://www.taifex.com.tw/cht/3/futDataDown"
 UA = {"User-Agent": "Mozilla/5.0"}
-POLL_SEC = float(os.getenv("TAIFEX_POLL_SEC", "3"))
+POLL_SEC = float(os.getenv("TAIFEX_POLL_SEC", "2"))
 DATA_FILE = HERE / "taifex_1m.json"
 HIST_DAYS = 10       # 背景從逐筆成交檔補幾個交易日
 HIST_LOOKBACK = 18   # 最多往前找幾個日曆天
@@ -58,7 +58,10 @@ bars: list[dict] = []  # 1 分 K：{t,o,h,l,c,v}，t = 該分鐘起始，依時�
 daily: dict[str, dict] = {}  # 日 K："YYYY-MM-DD"（交易日）→ {"day": {o,h,l,c,v}, "night": {...}}
 clients: set[WebSocket] = set()
 # ref：參考價（前一日結算價）；skew：期交所時間 − 本機時間（秒）
-state = {"key": None, "vol": 0, "last_t": 0, "ref": None, "ref_t": -1, "skew": 0.0, "refreshed": 0.0}
+state = {"key": None, "vol": 0, "last_t": 0, "ref": None, "ref_t": -1, "skew": 0.0, "refreshed": 0.0,
+         "bid": None, "ask": None, "px": None}  # 上一次取樣的最佳買賣價與成交價，用來推估買賣方向
+# 本盤每次取樣的成交：{t,p,v,s}，s：1＝推估主動買、-1＝推估主動賣、0＝看不出來。換盤時清空
+flow: list[dict] = []
 
 
 # ---------------------------------------------------------------- 工具
@@ -369,17 +372,31 @@ async def handle(quotes: list[dict], mkt: str):
     if key != state["key"]:  # 新的盤或換月：以目前累計量當基準，不把整盤的量灌進一根
         print(f"追蹤 {q['SymbolID']}（{'日盤' if mkt == '0' else '夜盤'} {q['CDate']}）")
         state["key"], state["vol"] = key, vol
+        state["bid"] = state["ask"] = state["px"] = None
+        flow.clear()
     dv = max(vol - state["vol"], 0)
     state["vol"] = vol
+    # 買賣方向（推估）：成交價碰到上一刻的賣價＝主動買、碰到買價＝主動賣；介於中間就看價格往上或往下
+    side, bid, ask, px = 0, state["bid"], state["ask"], state["px"]
+    if ask and p >= ask:
+        side = 1
+    elif bid and p <= bid:
+        side = -1
+    elif px:
+        side = (p > px) - (p < px)
+    state["bid"], state["ask"], state["px"] = (float(q.get("CBestBidPrice") or 0) or None,
+                                               float(q.get("CBestAskPrice") or 0) or None, p)
     if dv == 0 and t == state["last_t"]:
         return  # 沒有新成交
     state["last_t"] = t
     apply_tick(t, p, dv)
-    await broadcast({"t": t, "p": p, "v": dv})
+    if dv:
+        flow.append({"t": t, "p": p, "v": dv, "s": side})
+    await broadcast({"t": t, "p": p, "v": dv, "s": side})
 
 
 async def correct_bars():
-    """用行情資訊網 1 分 K 校正已收完的 K 棒（3 秒取樣會漏掉中間的高低點）。"""
+    """用行情資訊網 1 分 K 校正已收完的 K 棒（2 秒取樣會漏掉中間的高低點）。"""
     if not state["key"]:
         return
     sid, mkt, _ = state["key"]
@@ -468,7 +485,13 @@ def kbars(days: int = 3):  # days 只為與 server.py 相容；回傳存檔內�
 
 @app.get("/api/quote")
 def quote():
-    return {"ref": state["ref"], "now": exch_now()}
+    return {"ref": state["ref"], "now": exch_now(), "poll": POLL_SEC}
+
+
+@app.get("/api/flow")
+def flow_list():
+    """本盤每次取樣的成交量與推估方向（大單面板用；伺服器重開後從頭累積）。"""
+    return flow
 
 
 @app.get("/api/daily")
