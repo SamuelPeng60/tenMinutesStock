@@ -23,14 +23,18 @@
 pip install fastapi "uvicorn[standard]"
 
 # 免 API 版
-uvicorn server_taifex:app --host 0.0.0.0 --port 8000
+uvicorn server_taifex:app --host 127.0.0.1 --port 8000
 
 # 或 Shioaji 版（另需 pip install shioaji）
 export SJ_API_KEY=...  SJ_SECRET_KEY=...
-uvicorn server:app --host 0.0.0.0 --port 8000
+uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 
 瀏覽器開 <http://localhost:8000/>。沒有連上後端時，頁面會改用隨機產生的模擬資料。
+
+`127.0.0.1` 代表只有這台電腦能打開。要讓手機或區域網路其他電腦也能看，才改成 `--host 0.0.0.0`；網頁沒有密碼，同一個網路的人都能打開。
+
+結算換月時，畫線會自動加上新舊合約的價差，留在同樣的相對位置。
 
 ## 免 API 版的資料來源（期交所公開資料）
 

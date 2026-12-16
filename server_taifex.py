@@ -3,8 +3,9 @@
 
 執行（不需要帳號與金鑰）：
     pip install fastapi "uvicorn[standard]"
-    uvicorn server_taifex:app --host 0.0.0.0 --port 8000
-    瀏覽器開 http://<你的主機>:8000/
+    uvicorn server_taifex:app --host 127.0.0.1 --port 8000
+    瀏覽器開 http://localhost:8000/
+    （要讓區域網路其他裝置也能看，才改成 --host 0.0.0.0；網頁沒有密碼，同網路的人都能打開）
 
 和 server.py（Shioaji 版）提供相同的 /api/kbars 與 /ws，前端 index.html 共用。
 
@@ -19,6 +20,9 @@
 
 時間編碼與 server.py 相同：「台灣當地時間當成 UTC」的 epoch 秒。
 K 棒時間一律用期交所的成交時間；畫面上的時鐘用期交所伺服器時間校正，不受本機時鐘誤差影響。
+
+每根 1 分 K 帶 "k"（合約到期年月，例 "202612"），用來找出結算換月的時間點與新舊合約價差（rolls），
+讓前端把畫線跟著換月調整。
 
 近月（m=1）與次月（m=2）同時追蹤：每一盤依到期月份排序，第 1 個是近月、第 2 個是次月，
 所以結算日之後會自動換到下一個月份（連續近月／連續次月）。各 API 用 ?m=1 或 ?m=2 選擇，
@@ -78,6 +82,8 @@ class Feed:
 
 feeds = {m: Feed(m) for m in MONTHS}
 done_days: set[str] = set()  # 已下載過逐筆成交檔的交易日（YYYY-MM-DD）
+# 結算換月：{新近月: {"t": 新近月第一根 K 的時間, "from": 舊近月, "gap": 換月前最後同一分鐘 新 − 舊 的價差}}
+rolls: dict[str, dict] = {}
 clients: set[WebSocket] = set()
 state = {"skew": 0.0, "refreshed": 0.0}  # skew：期交所時間 − 本機時間（秒）
 
@@ -106,6 +112,11 @@ def merge(bars: list[dict], new: list[dict], overwrite: bool = True) -> list[dic
     if not new:
         return []
     cur = {b["t"]: b for b in bars}
+    if not overwrite:  # 舊存檔的 K 棒沒有合約標記：補上（不算變動）
+        for b in new:
+            old = cur.get(b["t"])
+            if old is not None and "k" not in old and "k" in b:
+                old["k"] = b["k"]
     changed = [b for b in new if (overwrite or b["t"] not in cur) and cur.get(b["t"]) != b]
     for b in changed:
         cur[b["t"]] = b
@@ -189,6 +200,7 @@ def mis_1m(sid: str, mkt: str) -> list[dict]:
     d0 = (rd.get("Quote") or {}).get("CDate")
     if not d0:
         return []
+    k = contract_month(sid)
     out: dict[int, dict] = {}
     for tm, o, h, l, c, v in rd.get("Ticks") or []:
         hh, mm = int(tm[:2]), int(tm[2:4])
@@ -197,7 +209,7 @@ def mis_1m(sid: str, mkt: str) -> list[dict]:
             sec += 86400
         sec = clamp_close(sec)
         # 收盤會多一列（例 046000 與 050000 都落在 04:59），後一列已包含前一列，直接取代
-        out[sec] = {"t": sec, "o": float(o), "h": float(h), "l": float(l), "c": float(c), "v": int(v)}
+        out[sec] = {"t": sec, "o": float(o), "h": float(h), "l": float(l), "c": float(c), "v": int(v), "k": k}
     return list(out.values())
 
 
@@ -333,7 +345,7 @@ def tick_file_bars(date: dt.date) -> dict[int, list[dict]] | None:
                     b["h"], b["l"], b["c"] = max(b["h"], p), min(b["l"], p), p
                     b["v"] += q
                 else:
-                    out[t] = {"t": t, "o": p, "h": p, "l": p, "c": p, "v": q}
+                    out[t] = {"t": t, "o": p, "h": p, "l": p, "c": p, "v": q, "k": want}
         for b in out.values():
             b["v"] = round(b["v"] / 2)  # 檔案的成交量是買賣雙邊合計
         result[rank] = list(out.values())
@@ -373,14 +385,35 @@ async def backfill_history():
 
 
 # ---------------------------------------------------------------- 即時
-def apply_tick(bars: list[dict], t: int, p: float, v: int):
+def apply_tick(bars: list[dict], t: int, p: float, v: int, k: str | None):
     mt = t - t % 60
     last = bars[-1] if bars else None
     if last and last["t"] == mt:
         last["h"], last["l"], last["c"] = max(last["h"], p), min(last["l"], p), p
         last["v"] += v
     elif not last or mt > last["t"]:
-        bars.append({"t": mt, "o": p, "h": p, "l": p, "c": p, "v": v})
+        bars.append({"t": mt, "o": p, "h": p, "l": p, "c": p, "v": v, "k": k})
+
+
+def find_rolls():
+    """從近月 1 分 K 的合約標記找出換月點：合約變了，就取換月前最後一個「近月是舊合約、次月是新合約」的
+    同一分鐘，新 − 舊 收盤價就是價差。結果併進 rolls（會存檔，K 棒過期刪掉後還留著）。"""
+    near, nxt = feeds[1].bars, {b["t"]: b for b in feeds[2].bars}
+    prev = None
+    for i, b in enumerate(near):
+        k = b.get("k")
+        if not k:
+            continue
+        if prev and k > prev and k not in rolls:
+            for x in reversed(near[:i]):
+                if b["t"] - x["t"] > 5 * 86400:  # 往前最多找 5 天
+                    break
+                y = nxt.get(x["t"])
+                if x.get("k") == prev and y and y.get("k") == k:
+                    rolls[k] = {"t": b["t"], "from": prev, "gap": round(y["c"] - x["c"], 1)}
+                    print(f"偵測到換月 {prev} → {k}，價差 {rolls[k]['gap']:+.0f}")
+                    break
+        prev = k
 
 
 async def broadcast(msg: dict):
@@ -424,7 +457,7 @@ async def handle(f: Feed, quotes: list[dict], mkt: str):
     if dv == 0 and t == f.last_t:
         return  # 沒有新成交
     f.last_t = t
-    apply_tick(f.bars, t, p, dv)
+    apply_tick(f.bars, t, p, dv, contract_month(q["SymbolID"]))
     if dv:
         f.flow.append({"t": t, "p": p, "v": dv, "s": side})
     await broadcast({"m": f.rank, "t": t, "p": p, "v": dv, "s": side})
@@ -456,10 +489,12 @@ def load():
     for m in MONTHS:
         feeds[m].bars[:] = sorted(d.get(str(m)) or [], key=lambda b: b["t"])
     done_days.update(d.get("done") or [])
+    rolls.update(d.get("rolls") or {})
     print(f"載入存檔：近月 {len(feeds[1].bars)} 根、次月 {len(feeds[2].bars)} 根 1 分 K")
 
 
 def save():
+    find_rolls()
     for f in feeds.values():
         if f.bars:
             cutoff = f.bars[-1]["t"] - KEEP_DAYS * 86400
@@ -467,8 +502,8 @@ def save():
     oldest = (tw_now().date() - dt.timedelta(days=KEEP_DAYS)).isoformat()
     done_days.difference_update({d for d in done_days if d < oldest})
     tmp = DATA_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps({**{str(m): f.bars for m, f in feeds.items()}, "done": sorted(done_days)}),
-                   encoding="utf-8")
+    tmp.write_text(json.dumps({**{str(m): f.bars for m, f in feeds.items()}, "done": sorted(done_days),
+                               "rolls": rolls}), encoding="utf-8")
     tmp.replace(DATA_FILE)
 
 
@@ -511,6 +546,7 @@ async def lifespan(app: FastAPI):
         await asyncio.wait_for(asyncio.gather(refresh_recent(), load_daily()), STARTUP_TIMEOUT)
     except asyncio.TimeoutError:
         print(f"期交所回應較慢，先開站（{STARTUP_TIMEOUT} 秒）")
+    find_rolls()
     print(f"啟動完成 {time.time() - t0:.1f} 秒：" + "、".join(
         f"{'近月' if m == 1 else '次月'} {f.sid} {len(f.bars)} 根 1 分 K／{len(f.daily)} 根日 K" for m, f in feeds.items()))
     tasks = [asyncio.create_task(poller()), asyncio.create_task(backfill_history())]
@@ -550,7 +586,8 @@ def spread() -> float | None:
 def quote(m: int = 1):
     f = feed(m)
     return {"ref": f.ref, "now": exch_now(), "poll": POLL_SEC, "contract": contract_month(f.sid),
-            "spread": spread()}
+            "spread": spread(), "near": contract_month(feeds[1].sid),
+            "rolls": sorted(({"to": k, **v} for k, v in rolls.items()), key=lambda r: r["t"])}
 
 
 @app.get("/api/flow")

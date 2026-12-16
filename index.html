@@ -126,7 +126,8 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <button class="btn" id="presetBtn" aria-expanded="false" aria-controls="presetPop" title="把目前所有畫線存成自訂線圖，之後一鍵載入">線圖 ▾</button>
     <div class="pop" id="presetPop" hidden role="dialog" aria-label="自訂線圖"></div>
   </div>
-  <button class="btn right" id="latest">回到最新</button>
+  <button class="btn right" id="autoY" aria-pressed="true" title="開：價格範圍自動跟著 K 棒。直接上下拖曳圖表會關掉，點這裡、按「回到最新」或在圖上點兩下就恢復">自動縮放</button>
+  <button class="btn" id="latest">回到最新</button>
   <button class="btn" id="flowBtn" aria-pressed="false" aria-controls="flow" title="顯示大單面板：單次取樣成交口數超過門檻的時間、方向、口數、價格">大單</button>
 </nav>
 <style>
@@ -198,7 +199,8 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 </aside>
 </div>
 
-<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<!-- integrity：檔案內容的檢查碼，被竄改過瀏覽器就拒絕執行；升級版本時要一起更新 -->
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js" integrity="sha384-OK7vELvjHdhUFi31JYioPIcRHTROLdcDa6ZsNWgvgLaKj+9JqhU0Ad8g4wz3CXjA" crossorigin="anonymous"></script>
 <script>
 {
 // ---------- 時間工具：所有時間都用「台灣當地時間當成 UTC」的秒數，圖表顯示即為台灣時間 ----------
@@ -326,6 +328,7 @@ function renderAll(resetView) {
     const gap = cfg.ind.vp ? Math.round(VISIBLE[cfg.iv] / 4) : 6;
     chart.applyOptions({ timeScale: { rightOffset: gap } }); // 「回到最新」也留同樣的空間
     chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - VISIBLE[cfg.iv]), to: bars.length + gap });
+    setAutoY(true);
   }
   header(); legend();
 }
@@ -387,7 +390,29 @@ $('monSeg').addEventListener('click', e => { const v = +e.target.closest('button
 $('sessSeg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; cfg.sess = v; save(); syncUI(); renderAll(true); });
 $('ivSeg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; cfg.iv = +v; save(); syncUI(); renderAll(true); });
 $('inds').addEventListener('click', e => { const k = e.target.closest('button')?.dataset.k; if (!k) return; cfg.ind[k] = !cfg.ind[k]; save(); syncUI(); legend(); });
-$('latest').addEventListener('click', () => chart.timeScale().scrollToRealTime());
+$('latest').addEventListener('click', () => { chart.timeScale().scrollToRealTime(); setAutoY(true); });
+
+// ---------- 上下拖曳：圖表套件只有在「自動縮放」關閉時，拖曳才會連價格一起移動 ----------
+// 按下時先關掉自動縮放；放開時若上下幾乎沒動（只是左右拖或單純點一下）就恢復，避免左右拖完價格範圍被固定住
+let autoY = true;
+function setAutoY(on) {
+  autoY = on; chart.priceScale('right').applyOptions({ autoScale: on });
+  $('autoY').setAttribute('aria-pressed', on);
+}
+let yDrag = null;
+el.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  yDrag = { y: e.clientY, wasAuto: autoY, moved: 0 };
+  if (autoY) { autoY = false; chart.priceScale('right').applyOptions({ autoScale: false }); }
+}, true);
+window.addEventListener('pointermove', e => { if (yDrag) yDrag.moved = Math.max(yDrag.moved, Math.abs(e.clientY - yDrag.y)); });
+window.addEventListener('pointerup', () => {
+  if (!yDrag) return;
+  const { wasAuto, moved } = yDrag; yDrag = null;
+  setAutoY(wasAuto && moved < 10); // 上下拖超過 10px（包括拖價格軸縮放）就維持關閉
+});
+el.addEventListener('dblclick', () => setAutoY(true));
+$('autoY').addEventListener('click', () => setAutoY(!autoY));
 
 // 盤別狀態 + 本 K 倒數
 const tick = () => {
@@ -410,6 +435,37 @@ let tool = null, sel = null, draft = null, drag = null, ver = 0;
 // 畫線一律存「近月價格」；在次月畫面上顯示時加上價差（次月 − 近月），在次月畫的線則先扣掉價差再存
 let spread = null; // 由伺服器提供
 const dOff = () => cfg.m === 2 && spread != null ? spread : 0;
+// 結算換月：每條線記下畫的時候的近月合約（k，例 "202612"）。換月後整條線加上新舊合約價差，改記成新合約，
+// 所以線會留在同一個「相對位置」。舊的線沒有 k，用畫線時間（id 前 8 碼）對照換月紀錄推回去
+let nearMon = null, rolls = []; // 由伺服器提供：目前近月、換月紀錄 [{t, from, to, gap}]（依時間排序）
+const createdAt = d => { const ms = parseInt(String(d.id || '').slice(0, 8), 36); return ms > 0 ? ms / 1000 + TZ : null; };
+function monthAt(t) { // 某個時間點的近月合約
+  let k = nearMon;
+  for (let i = rolls.length - 1; i >= 0; i--) if (t != null && t < rolls[i].t) k = rolls[i].from;
+  return k;
+}
+function rollGap(from, to) { // from 合約 → to 合約，一路換月累加的價差；接不起來就是 null
+  let k = from, g = 0;
+  for (const r of rolls) if (r.from === k) { g += r.gap; k = r.to; }
+  return k === to ? g : null;
+}
+function rebase(lines) { // 把線換成目前近月的價格；回傳有沒有改
+  if (!nearMon) return false;
+  let ch = false;
+  for (const d of lines) {
+    if (!d.k) { d.k = monthAt(createdAt(d)) || nearMon; ch = true; }
+    if (d.k === nearMon) continue;
+    const g = rollGap(d.k, nearMon); if (g == null) continue; // 還不知道價差：先不動，之後知道了再調
+    for (const f of ['a', 'b', 'c', 'd']) if (d[f]) d[f] = { ...d[f], p: +(d[f].p + g).toFixed(1) };
+    d.k = nearMon; ch = true;
+  }
+  return ch;
+}
+function syncRolls(near, list) {
+  if (!near) return;
+  nearMon = near; rolls = (list || []).slice().sort((a, b) => a.t - b.t);
+  if (rebase(drawings)) { saveDraw(); changed(); }
+}
 const layer = $('drawLayer'), ts = chart.timeScale();
 const ivS = () => cfg.iv * 60;
 function tToL(t) { const n = bars.length; if (!n) return null;
@@ -546,7 +602,7 @@ function setTool(t) { if (t && hideLines) setHidden(false); /* 要畫新線時�
   db.textContent = tb ? `畫線：${tb.textContent.trim()} ▾` : '畫線 ▾'; db.setAttribute('aria-pressed', !!tb);
   changed(); }
 const finish = ({ type, a, b, off }) => { const d = { type, a, b }; if (type === 'chan') [d.c, d.d] = chanCD({ a, b, off }); return d; };
-function commit(d) { d.color = pen[d.type]; d.id =Date.now().toString(36) + Math.random().toString(36).slice(2, 6); drawings.push(d); sel = d.id; saveDraw(); setTool(null); }
+function commit(d) { d.color = pen[d.type]; if (nearMon) d.k = nearMon; d.id =Date.now().toString(36) + Math.random().toString(36).slice(2, 6); drawings.push(d); sel = d.id; saveDraw(); setTool(null); }
 layer.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
   e.preventDefault();
@@ -649,7 +705,7 @@ $('presetPop').addEventListener('click', e => {
     savePresets();
   } else if (b.dataset.act === 'load' && s) {
     if (drawings.length && !confirm(`載入 ${name} 會取代目前畫面上的 ${drawings.length} 條線，確定嗎？`)) return;
-    drawings = JSON.parse(JSON.stringify(s.lines)); sel = null; saveDraw(); setTool(null);
+    drawings = JSON.parse(JSON.stringify(s.lines)); rebase(drawings); sel = null; saveDraw(); setTool(null); // 存的時候若是舊合約，換成目前近月的價格
     if (hideLines) setHidden(false); else changed();
     showPresets(false); return;
   } else if (b.dataset.act === 'del' && s) {
@@ -780,6 +836,7 @@ const showContract = () => { const c = $('contract'), off = dOff();
   c.title = cfg.m === 2 ? '畫線存的是近月價格；在次月畫面上會自動加上價差（次月 − 近月）顯示' : ''; };
 async function syncQuote() { // 參考價 + 用伺服器提供的期交所時間校正本機時鐘
   const m = cfg.m, t0 = Date.now(), q = await getJSON(`api/quote?m=${m}`);
+  if (q) syncRolls(q.near, q.rolls); // 和目前看哪個月份無關
   if (!q || m !== cfg.m) return;
   if (q.ref) refPx = q.ref;
   contractMon = q.contract || null;
