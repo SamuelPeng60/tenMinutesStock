@@ -35,6 +35,7 @@ import email.utils
 import io
 import json
 import os
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -49,6 +50,7 @@ HERE = Path(__file__).parent
 MIS = "https://mis.taifex.com.tw/futures/api/"
 TICK_ZIP = "https://www.taifex.com.tw/file/taifex/Dailydownload/DailydownloadCSV/Daily_{:%Y_%m_%d}.zip"
 DAILY_URL = "https://www.taifex.com.tw/cht/3/futDataDown"
+WWW_QUOTES = "https://www.taifex.com.tw/cht/quotesApi/getQuotes"  # 期交所首頁的商品行情表（備援）
 UA = {"User-Agent": "Mozilla/5.0"}
 POLL_SEC = float(os.getenv("TAIFEX_POLL_SEC", "2"))
 DATA_FILE = HERE / "taifex_1m.json"
@@ -85,7 +87,8 @@ done_days: set[str] = set()  # 已下載過逐筆成交檔的交易日（YYYY-MM
 # 結算換月：{新近月: {"t": 新近月第一根 K 的時間, "from": 舊近月, "gap": 換月前最後同一分鐘 新 − 舊 的價差}}
 rolls: dict[str, dict] = {}
 clients: set[WebSocket] = set()
-state = {"skew": 0.0, "refreshed": 0.0}  # skew：期交所時間 − 本機時間（秒）
+# skew：期交所時間 − 本機時間（秒）；mis_down_until：行情資訊網連不上時，到這個時間前改用首頁行情
+state = {"skew": 0.0, "refreshed": 0.0, "mis_down_until": 0.0}
 
 
 # ---------------------------------------------------------------- 工具
@@ -153,6 +156,24 @@ def quote_list(mkt: str) -> list[dict]:
     return post("getQuoteList", {"MarketType": mkt, "SymbolType": "F", "KindID": "1", "CID": "TXF",
                                  "ExpireMonth": "", "RowSize": "全部", "PageNo": "", "SortColumn": "",
                                  "AscDesc": "A"}).get("QuoteList") or []
+
+
+def www_quote_list(mkt: str) -> list[dict]:
+    """行情資訊網掛掉時的備援：期交所首頁的商品行情表。只有近月的成交價與本盤累計量（沒有次月、買賣價、
+    成交時間），轉成和 quote_list 一樣的格式，成交時間用現在的期交所時間。"""
+    url = f"{WWW_QUOTES}?{int(time.time() * 1000)}&objId={'2' if mkt == '0' else '12'}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=10) as r:
+        rows = json.load(r)
+    tx = next((x for x in rows if re.fullmatch(r"TX\d{3}", x.get("contract", ""))), None)
+    if not tx or not tx.get("price"):
+        return []
+    code = tx["contract"]  # TX017 → TXFA7-F
+    now = tw_now()
+    day = now.date() - dt.timedelta(days=1) if mkt == "1" and now.hour < 15 else now.date()
+    return [{"SymbolID": f"TXF{chr(64 + int(code[2:4]))}{code[4]}-F",
+             "CLastPrice": tx["price"].replace(",", ""),
+             "CTotalVolume": (tx.get("ttlvol") or "0").replace(",", ""),
+             "CDate": f"{day:%Y%m%d}", "CTime": f"{now:%H%M%S}"}]
 
 
 def expiry_key(sid: str):
@@ -510,7 +531,19 @@ def save():
 async def poll_once():
     mkt = market_to_poll()
     if mkt:
-        quotes = await asyncio.to_thread(quote_list, mkt)  # 一次就有所有月份
+        quotes = None
+        if time.time() >= state["mis_down_until"]:
+            try:
+                quotes = await asyncio.to_thread(quote_list, mkt)  # 一次就有所有月份
+                if state["mis_down_until"]:
+                    print("行情資訊網恢復，改回主要來源")
+                    state["mis_down_until"] = 0.0
+            except Exception as e:
+                if not state["mis_down_until"]:
+                    print(f"行情資訊網連不上（{e}），改用期交所首頁行情（只有近月），每 60 秒試一次主要來源")
+                state["mis_down_until"] = time.time() + 60
+        if quotes is None:
+            quotes = await asyncio.to_thread(www_quote_list, mkt)
         for f in feeds.values():
             await handle(f, quotes, mkt)
     return mkt
@@ -524,10 +557,13 @@ async def poller():
             if await poll_once() is None:
                 await asyncio.sleep(30)
                 continue
-            if loop.time() - last_fix > 60:
+            if loop.time() - last_fix > 60 and not state["mis_down_until"]:
                 last_fix = loop.time()
-                for f in feeds.values():
-                    await correct_bars(f)
+                try:
+                    for f in feeds.values():
+                        await correct_bars(f)
+                except Exception as e:  # 校正失敗不影響即時更新
+                    print("校正 1 分 K 失敗：", e)
             delay = POLL_SEC
         except Exception as e:
             delay = min(delay * 2, 60)  # 出錯就放慢，避免狂打期交所
@@ -542,8 +578,9 @@ async def poller():
 async def lifespan(app: FastAPI):
     t0 = time.time()
     load()
-    try:  # 最近一盤的 1 分 K 與日 K 同時抓，最多等 STARTUP_TIMEOUT 秒
-        await asyncio.wait_for(asyncio.gather(refresh_recent(), load_daily()), STARTUP_TIMEOUT)
+    startup = [asyncio.create_task(refresh_recent()), asyncio.create_task(load_daily())]
+    try:  # 最近一盤的 1 分 K 與日 K 同時抓，最多等 STARTUP_TIMEOUT 秒；逾時就讓它們在背景抓完，不中斷
+        await asyncio.wait_for(asyncio.shield(asyncio.gather(*startup)), STARTUP_TIMEOUT)
     except asyncio.TimeoutError:
         print(f"期交所回應較慢，先開站（{STARTUP_TIMEOUT} 秒）")
     find_rolls()
