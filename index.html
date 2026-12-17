@@ -179,7 +179,9 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 #drawLayer .hit{pointer-events:stroke;cursor:move}
 #drawLayer .hdl{pointer-events:all;cursor:grab}
 #drawLayer .band{pointer-events:fill;cursor:move}
-#drawLayer.on .hit,#drawLayer.on .hdl,#drawLayer.on .band{pointer-events:none}
+#drawLayer .plbl{pointer-events:all;cursor:text}
+#drawLayer.on .hit,#drawLayer.on .hdl,#drawLayer.on .band,#drawLayer.on .plbl{pointer-events:none}
+.pEdit{position:absolute;z-index:4;width:76px;height:22px;box-sizing:border-box;font:600 12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;text-align:right;color:var(--ink);background:var(--bg);border:1.5px solid var(--draw);border-radius:4px;padding:0 6px;outline:none}
 #drawLayer text{font:600 11.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#1a0f06}
 </style>
 <div class="body">
@@ -504,6 +506,7 @@ function label(x, y, txt, anchor, bg = DCOL) {
   mk('rect', { x: lx, y: y - h/2, width: w, height: h, rx: 3, fill: bg });
   const t = mk('text', { x: lx + w/2, y: y + 4, 'text-anchor': 'middle' }); t.textContent = txt;
   t.style.fill = inkOn(bg);
+  return { x: lx, y: y - h/2, w, h };
 }
 function drawBox(d, isDraft) { // 框框：有顏色的邊、同色淡底，上下兩條邊的價格標在框的右邊
   const on = d.id === sel || isDraft, col = colorOf(d);
@@ -548,7 +551,10 @@ function drawOne(d, W, H, isDraft) {
   if ([x1, y1, x2, y2].some(v => v == null)) return;
   mk('line', { x1, y1, x2, y2, stroke: col, 'stroke-width': on ? 2 : 1.5, 'stroke-dasharray': dash });
   if (!isDraft) mk('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 14, class: 'hit', 'data-id': d.id, 'data-r': 'line' });
-  if (d.type === 'h') label(W - 2, y1, (d.a.p + dOff()).toFixed(0), 'end', col);
+  if (d.type === 'h') { // 價格標籤：點一下可以直接輸入價格
+    const r = label(W - 2, y1, (d.a.p + dOff()).toFixed(0), 'end', col);
+    if (!isDraft) mk('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: 'transparent', class: 'plbl', 'data-id': d.id, 'data-r': 'price' }).appendChild(document.createElementNS(NS, 'title')).textContent = '點一下輸入價格';
+  }
   if (d.type === 'v') label(x1, H - 11, fmtT(d.a.t), 'middle', col);
   if (d.type === 'trend' && on) for (const r of ['a', 'b']) {
     const cx = r === 'a' ? x1 : x2, cy = r === 'a' ? y1 : y2;
@@ -620,6 +626,7 @@ layer.addEventListener('pointerdown', e => {
   }
   const id = e.target.dataset && e.target.dataset.id; if (!id) return;
   const d = drawings.find(x => x.id === id); if (!d) return;
+  if (e.target.dataset.r === 'price') { sel = id; changed(); return editPrice(d, e.target); }
   sel = id; drag = { mode: e.target.dataset.r, d, start: ptOf(e, false), orig: JSON.parse(JSON.stringify(d)) }; changed();
 });
 window.addEventListener('pointermove', e => {
@@ -654,6 +661,28 @@ window.addEventListener('pointerup', e => {
   drag = null;
 });
 chart.subscribeClick(() => { if (sel) { sel = null; changed(); } });
+// 水平線價格輸入框：Enter 或點別處 → 套用；Esc → 取消。輸入的是目前畫面（近月／次月）的價格
+function editPrice(d, box) {
+  document.querySelector('.pEdit')?.remove();
+  const r = box.getBoundingClientRect(), w = layer.parentElement.getBoundingClientRect();
+  const inp = document.createElement('input');
+  Object.assign(inp, { className: 'pEdit', type: 'text', inputMode: 'decimal', value: (d.a.p + dOff()).toFixed(0) });
+  inp.setAttribute('aria-label', '水平線價格');
+  inp.style.left = (r.right - w.left - 76) + 'px'; inp.style.top = (r.top - w.top + r.height / 2 - 11) + 'px';
+  layer.parentElement.appendChild(inp);
+  let done = false;
+  const close = ok => {
+    if (done) return; done = true;
+    const v = parseFloat(inp.value.replace(/,/g, ''));
+    if (ok && isFinite(v) && v > 0 && drawings.includes(d)) { d.a = { ...d.a, p: +(v - dOff()).toFixed(1) }; saveDraw(); changed(); }
+    inp.remove();
+  };
+  inp.addEventListener('keydown', e => { e.stopPropagation();
+    if (e.key === 'Enter') close(true); else if (e.key === 'Escape') close(false); });
+  inp.addEventListener('blur', () => close(true));
+  inp.addEventListener('pointerdown', e => e.stopPropagation());
+  setTimeout(() => { inp.focus(); inp.select(); });
+}
 const delSel = () => { if (!sel) return; drawings = drawings.filter(d => d.id !== sel); sel = null; saveDraw(); changed(); };
 $('drawTools').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.tool) setTool(tool === b.dataset.tool ? null : b.dataset.tool);
