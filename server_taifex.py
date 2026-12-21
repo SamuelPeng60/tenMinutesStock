@@ -34,6 +34,7 @@ import datetime as dt
 import email.utils
 import io
 import json
+import math
 import os
 import re
 import time
@@ -170,8 +171,16 @@ def www_quote_list(mkt: str) -> list[dict]:
     code = tx["contract"]  # TX017 → TXFA7-F
     now = tw_now()
     day = now.date() - dt.timedelta(days=1) if mkt == "1" and now.hour < 15 else now.date()
+    price = tx["price"].replace(",", "")
+    ref = None
+    try:  # 參考價 = 成交價 − 漲跌（updown 跌時帶負號）
+        ud = re.sub(r"[,+\s▲]", "", tx.get("updown") or "").replace("▼", "-").replace("−", "-")
+        r = float(price) - float(ud) if ud else None
+        ref = f"{r:.0f}" if r is not None and math.isfinite(r) and r > 0 else None  # 擋掉 nan、inf 這類字
+    except ValueError:
+        pass
     return [{"SymbolID": f"TXF{chr(64 + int(code[2:4]))}{code[4]}-F",
-             "CLastPrice": tx["price"].replace(",", ""),
+             "CLastPrice": price, "CRefPrice": ref, "fallback": True,
              "CTotalVolume": (tx.get("ttlvol") or "0").replace(",", ""),
              "CDate": f"{day:%Y%m%d}", "CTime": f"{now:%H%M%S}"}]
 
@@ -454,10 +463,12 @@ async def handle(f: Feed, quotes: list[dict], mkt: str):
     if t is None or t < f.last_t:
         return
     p, vol = float(q["CLastPrice"]), int(q.get("CTotalVolume") or 0)
-    if q.get("CRefPrice") and float(q["CRefPrice"]) != f.ref:
+    key = (q["SymbolID"], mkt, q["CDate"])
+    # 首頁備援算出的參考價和主要來源的基準不一定相同：只在還沒有參考價、或換到新的一盤時才用，避免兩邊交替時來回跳
+    use_ref = not q.get("fallback") or f.ref is None or key != f.key
+    if use_ref and q.get("CRefPrice") and float(q["CRefPrice"]) != f.ref:
         f.ref, f.ref_t = float(q["CRefPrice"]), t
         await broadcast({"m": f.rank, "ref": f.ref})
-    key = (q["SymbolID"], mkt, q["CDate"])
     if key != f.key:  # 新的盤或換月：以目前累計量當基準，不把整盤的量灌進一根
         print(f"追蹤{'近月' if f.rank == 1 else '次月'} {q['SymbolID']}（{'日盤' if mkt == '0' else '夜盤'} {q['CDate']}）")
         f.key, f.vol, f.sid, f.sid_t = key, vol, q["SymbolID"], t

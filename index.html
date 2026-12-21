@@ -28,6 +28,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,
 .top h1 small{color:var(--mute);font-weight:400;margin-left:6px;font-size:13px}
 .px{font-size:26px;font-weight:700}
 .chg{font-size:15px}
+.pxt{font-size:13px;color:var(--mute);margin-left:-4px}
 .stat{margin-left:auto;display:flex;gap:10px;align-items:center;font-size:13px;color:var(--mute)}
 .clock{font-size:16px;color:var(--ink);font-weight:600}
 .badge{padding:2px 8px;border-radius:99px;border:1px solid var(--line);font-size:12px}
@@ -37,6 +38,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,
 <header class="top">
   <h1>台指期 <small id="contract">TXF 近月</small></h1>
   <span class="px num" id="px">—</span>
+  <span class="pxt num" id="pxt" title="這個價格的成交時間（期交所時間）"></span>
   <span class="chg num" id="chg"></span>
   <div class="stat"><span id="clock" class="clock num" title="期交所時間">--:--:--</span><button class="btn small" id="refresh" title="立即向伺服器重新抓最新資料">立即更新</button><span id="sess">—</span><span id="cd" class="num"></span><span class="badge" id="mode">載入中</span></div>
 </header>
@@ -101,6 +103,7 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <button class="chip" data-k="vp" title="價量分布：畫面上 K 棒每個價位的成交量（由 1 分 K 估算）。藍＝收漲、黃＝收跌，亮色為 70% 價值區，紅線為最大量價位 POC" style="--c:var(--vpUp)"><i></i>價量</button>
   </div>
   </div>
+  <button class="btn" id="oscBtn" aria-pressed="false" title="在成交量下方多開一欄副圖，可選 KDJ、RSI、MACD">副圖</button>
   <div class="dd">
   <button class="btn" id="drawBtn" aria-expanded="false" aria-controls="drawTools" aria-pressed="false">畫線 ▾</button>
   <div class="ddm" id="drawTools" role="group" aria-label="畫線" hidden>
@@ -171,6 +174,11 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 .legend{position:absolute;left:12px;top:8px;z-index:3;pointer-events:none;font-size:12.5px;display:flex;flex-direction:column;gap:2px;text-shadow:0 1px 2px #000}
 .legend .row{display:flex;gap:10px;flex-wrap:wrap}
 .legend b{font-weight:400;color:var(--mute);margin-right:3px}
+.osc{position:absolute;left:0;z-index:3;display:flex;align-items:center;gap:10px;padding:3px 12px 0;border-top:1px solid var(--line);font-size:12.5px;pointer-events:none;text-shadow:0 1px 2px #000;box-sizing:border-box}
+.osc[hidden]{display:none}
+.osc .seg{pointer-events:auto;background:var(--bg)}
+.osc .seg button{min-height:22px;font-size:12px;padding:0 8px}
+.osc #oscLg{display:flex;gap:10px;flex-wrap:wrap}
 .note{position:absolute;right:80px;bottom:36px;z-index:3;font-size:12px;color:var(--mute);pointer-events:none}
 .empty{position:absolute;inset:0;display:none;place-items:center;color:var(--mute);z-index:1}
 #vpLayer{position:absolute;left:0;top:0;z-index:1;pointer-events:none}
@@ -190,6 +198,10 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
   <canvas id="vpLayer" aria-hidden="true"></canvas>
   <svg id="drawLayer" aria-label="畫線圖層"></svg>
   <div class="legend" id="lg"></div>
+  <div class="osc" id="osc" hidden>
+    <div class="seg" id="oscSeg" role="group" aria-label="副圖指標"><button data-v="kdj">KDJ</button><button data-v="rsi">RSI</button><button data-v="macd">MACD</button></div>
+    <span class="num" id="oscLg"></span>
+  </div>
   <div class="empty" id="empty">此盤別目前沒有資料</div>
   <div class="note" id="note"></div>
 </main>
@@ -227,8 +239,9 @@ const fmtT = t => cfg.iv === DAILY ? ymd(t) : hhmm(t);
 // ---------- 設定（記住使用者選擇） ----------
 const KEY = 'txf-chart-v1';
 const IVS = [1, 2, 10, 60, DAILY], VISIBLE = { 1: 200, 2: 150, 10: 100, 60: 100, [DAILY]: 120 };
-let cfg = { m: 1, sess: 'all', iv: 2, ind: { ma5: true, ma10: true, ma20: true, boll: false, vp: true } };
-try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) cfg = { ...cfg, ...s, ind: { ...cfg.ind, ...(s.ind||{}) } }; } catch {}
+let cfg = { m: 1, sess: 'all', iv: 2, ind: { ma5: true, ma10: true, ma20: true, boll: false, vp: true }, osc: { on: false, k: 'kdj' } };
+try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) cfg = { ...cfg, ...s, ind: { ...cfg.ind, ...(s.ind||{}) }, osc: { ...cfg.osc, ...(s.osc||{}) } }; } catch {}
+if (!['kdj', 'rsi', 'macd'].includes(cfg.osc.k)) cfg.osc.k = 'kdj';
 if (!IVS.includes(cfg.iv)) cfg.iv = 2;
 if (cfg.m !== 1 && cfg.m !== 2) cfg.m = 1;
 const MON = { 1: '近月', 2: '次月' };
@@ -289,6 +302,43 @@ function boll(bars, n = 20, k = 2) { const up = [], mid = [], lo = [];
     const sd = Math.sqrt(q/n), t = bars[i].time;
     up.push({ time: t, value: +(m + k*sd).toFixed(2) }); mid.push({ time: t, value: +m.toFixed(2) }); lo.push({ time: t, value: +(m - k*sd).toFixed(2) }); }
   return { up, mid, lo }; }
+// ---------- 副圖指標：回傳 o1、o2、o3（線）與 oH（柱） ----------
+const pt2 = (t, v) => ({ time: t, value: +v.toFixed(2) });
+function kdj(bars, n = 9) { // KDJ(9,3,3)：RSV 取 9 根高低；K、D 起始 50，各取 1/3 新值；J = 3K − 2D
+  const o1 = [], o2 = [], o3 = []; let k = 50, d = 50;
+  for (let i = n - 1; i < bars.length; i++) {
+    let hi = -Infinity, lo = Infinity;
+    for (let j = i - n + 1; j <= i; j++) { hi = Math.max(hi, bars[j].high); lo = Math.min(lo, bars[j].low); }
+    const rsv = hi === lo ? 50 : (bars[i].close - lo) / (hi - lo) * 100, t = bars[i].time;
+    k = k * 2/3 + rsv / 3; d = d * 2/3 + k / 3;
+    o1.push(pt2(t, k)); o2.push(pt2(t, d)); o3.push(pt2(t, 3*k - 2*d));
+  }
+  return { o1, o2, o3, oH: [] };
+}
+function rsiOf(bars, n) { // RSI（Wilder 平滑）
+  const r = []; let ag = 0, al = 0;
+  for (let i = 1; i < bars.length; i++) {
+    const ch = bars[i].close - bars[i-1].close, g = Math.max(ch, 0), l = Math.max(-ch, 0);
+    if (i <= n) { ag += g / n; al += l / n; if (i < n) continue; }
+    else { ag = (ag * (n-1) + g) / n; al = (al * (n-1) + l) / n; }
+    r.push(pt2(bars[i].time, ag + al === 0 ? 50 : 100 * ag / (ag + al)));
+  }
+  return r;
+}
+const ema = (vals, n) => { const a = 2 / (n + 1); let e = null; return vals.map(v => e = e == null ? v : e + a * (v - e)); };
+function macd(bars) { // MACD(12,26,9)：DIF = EMA12 − EMA26，MACD = DIF 的 EMA9，柱 = DIF − MACD
+  const c = bars.map(b => b.close), e1 = ema(c, 12), e2 = ema(c, 26), dif = c.map((_, i) => e1[i] - e2[i]), dea = ema(dif, 9);
+  const o1 = [], o2 = [], oH = [];
+  for (let i = 25; i < bars.length; i++) { const t = bars[i].time, h = dif[i] - dea[i];
+    o1.push(pt2(t, dif[i])); o2.push(pt2(t, dea[i]));
+    oH.push({ ...pt2(t, h), color: h >= 0 ? 'rgba(239,68,68,.6)' : 'rgba(34,197,94,.6)' }); }
+  return { o1, o2, o3: [], oH };
+}
+const OSC = { // 副圖：名稱、各條線的標籤（對應 o1、o2、o3、oH）、參考線
+  kdj: { name: 'KDJ(9,3,3)', calc: kdj, labels: { o1: 'K', o2: 'D', o3: 'J' }, refs: [20, 80] },
+  rsi: { name: 'RSI', calc: b => ({ o1: rsiOf(b, 6), o2: rsiOf(b, 12), o3: [], oH: [] }), labels: { o1: 'RSI6', o2: 'RSI12' }, refs: [30, 70] },
+  macd: { name: 'MACD(12,26,9)', calc: macd, labels: { o1: 'DIF', o2: 'MACD', oH: 'OSC' }, refs: [0] },
+};
 
 // ---------- 圖表 ----------
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -312,13 +362,38 @@ const S = {
   bU: line(css('--boll'), { lineWidth: 1 }), bM: line(css('--boll'), { lineWidth: 1, lineStyle: 2 }), bL: line(css('--boll'), { lineWidth: 1 }),
 };
 const indSeries = { ma5: [S.ma5], ma10: [S.ma10], ma20: [S.ma20], boll: [S.bU, S.bM, S.bL], vp: [] };
+// 副圖：放在成交量下方（同一張圖、獨立的價格刻度 osc）
+S.oH = chart.addHistogramSeries({ priceScaleId: 'osc', priceLineVisible: false, lastValueVisible: false, base: 0 });
+const OSC_COL = { o1: css('--ma5'), o2: css('--ma10'), o3: css('--ma20') };
+for (const k in OSC_COL) S[k] = line(OSC_COL[k], { priceScaleId: 'osc' });
+chart.priceScale('osc').applyOptions({ scaleMargins: { top: 0.81, bottom: 0.03 } });
+const OSC_TOP = 0.76; // 副圖標頭在圖表高度的位置（和上面的 scaleMargins 對應）
+let oscRefs = [];
+function applyOsc() { // 開關副圖：調整主圖、成交量的上下邊界，換參考線
+  const on = cfg.osc.on, o = OSC[cfg.osc.k];
+  chart.priceScale('right').applyOptions({ scaleMargins: on ? { top: 0.06, bottom: 0.42 } : { top: 0.08, bottom: 0.24 } });
+  chart.priceScale('vol').applyOptions({ scaleMargins: on ? { top: 0.60, bottom: 0.25 } : { top: 0.8, bottom: 0 } });
+  for (const k of ['o1', 'o2', 'o3', 'oH']) S[k].applyOptions({ visible: on });
+  oscRefs.forEach(r => S.o1.removePriceLine(r));
+  oscRefs = on ? o.refs.map(p => S.o1.createPriceLine({ price: p, color: '#3a4654', lineWidth: 1, lineStyle: 2, axisLabelVisible: false })) : [];
+  $('osc').hidden = !on;
+  $('oscBtn').setAttribute('aria-pressed', on);
+  for (const b of $('oscSeg').children) b.setAttribute('aria-pressed', b.dataset.v === cfg.osc.k);
+  layoutOsc();
+}
+function layoutOsc() { // 標頭跟著圖表大小移動
+  if (!cfg.osc.on) return;
+  const H = el.clientHeight - chart.timeScale().height(), box = $('osc');
+  box.style.top = Math.round(H * OSC_TOP) + 'px'; box.style.width = chart.timeScale().width() + 'px';
+}
 
 let bars = [], ind = {}, dataVer = 0; // dataVer：資料一變就 +1，價量分布據此重算
 function compute() {
   dataVer++;
   bars = aggregate(cfg.iv, cfg.sess);
   const b = boll(bars);
-  ind = { ma5: sma(bars, 5), ma10: sma(bars, 10), ma20: sma(bars, 20), bU: b.up, bM: b.mid, bL: b.lo };
+  const o = cfg.osc.on ? OSC[cfg.osc.k].calc(bars) : { o1: [], o2: [], o3: [], oH: [] }; // 副圖關著就不算
+  ind = { ma5: sma(bars, 5), ma10: sma(bars, 10), ma20: sma(bars, 20), bU: b.up, bM: b.mid, bL: b.lo, ...o };
 }
 const volPt = x => ({ time: x.time, value: x.volume, color: x.close >= x.open ? 'rgba(239,68,68,.45)' : 'rgba(34,197,94,.45)' });
 function renderAll(resetView) {
@@ -356,6 +431,8 @@ function header() {
   if (!ref) { const st = sessionStart(last.t), first = base.find(b => b.t >= st); ref = first ? first.o : last.o; tag = '  較本盤開盤'; }
   $('px').textContent = last.c.toFixed(0);
   $('px').className = 'px num ' + (last.c >= ref ? 'up' : 'dn');
+  const tt = new Date((last.pt || last.t) * 1000), p2 = n => String(n).padStart(2, '0');
+  $('pxt').textContent = `${p2(tt.getUTCHours())}:${p2(tt.getUTCMinutes())}` + (last.pt ? `:${p2(tt.getUTCSeconds())}` : '');
   $('chg').textContent = fmtChg(last.c, ref) + tag;
   $('chg').title = refPx ? `參考價 ${refPx.toFixed(0)}` : '';
   $('chg').className = 'chg num ' + (last.c >= ref ? 'up' : 'dn');
@@ -375,6 +452,9 @@ function legend(t) {
     <span><b>低</b><span class="${cls}">${b.low.toFixed(0)}</span></span><span><b>收</b><span class="${cls}">${b.close.toFixed(0)}</span></span>
     ${prev ? `<span class="${b.close >= prev.close ? 'up' : 'dn'}">${fmtChg(b.close, prev.close)}</span>` : ''}<span><b>量</b>${b.volume}</span></div>
     <div class="row">${ma}${bo}</div>`;
+  if (cfg.osc.on) { const o = OSC[cfg.osc.k], col = k => k === 'oH' ? (valAt(ind.oH, b.time) >= 0 ? 'var(--up)' : 'var(--dn)') : OSC_COL[k];
+    $('oscLg').innerHTML = `<span style="color:var(--mute)">${o.name}</span>` + Object.entries(o.labels)
+      .map(([k, n]) => `<span style="color:${col(k)}">${n} ${f(valAt(ind[k], b.time))}</span>`).join(''); }
 }
 chart.subscribeCrosshairMove(p => { hovering = !!(p && p.time); legend(hovering ? p.time : null); });
 
@@ -390,6 +470,10 @@ function syncUI() {
 }
 $('monSeg').addEventListener('click', e => { const v = +e.target.closest('button')?.dataset.v; if (!v || v === cfg.m) return; cfg.m = v; save(); syncUI(); switchMonth(); });
 $('sessSeg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; cfg.sess = v; save(); syncUI(); renderAll(true); });
+$('oscBtn').addEventListener('click', () => { cfg.osc.on = !cfg.osc.on; save(); applyOsc(); renderAll(false); });
+$('oscSeg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v || v === cfg.osc.k) return;
+  cfg.osc.k = v; save(); applyOsc(); renderAll(false); });
+applyOsc();
 $('ivSeg').addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; cfg.iv = +v; save(); syncUI(); renderAll(true); });
 $('inds').addEventListener('click', e => { const k = e.target.closest('button')?.dataset.k; if (!k) return; cfg.ind[k] = !cfg.ind[k]; save(); syncUI(); legend(); });
 $('latest').addEventListener('click', () => { chart.timeScale().scrollToRealTime(); setAutoY(true); });
@@ -463,8 +547,11 @@ function rebase(lines) { // 把線換成目前近月的價格；回傳有沒有�
   }
   return ch;
 }
+let closePrice = null; // 價格輸入框開著時：關閉並套用它的函式（見 editPrice）
+const flushPrice = () => closePrice && closePrice(true);
 function syncRolls(near, list) {
   if (!near) return;
+  if (near !== nearMon) flushPrice(); // 換月會改線的價格：先把輸入框套用掉，免得之後被舊值蓋回去
   nearMon = near; rolls = (list || []).slice().sort((a, b) => a.t - b.t);
   if (rebase(drawings)) { saveDraw(); changed(); }
 }
@@ -508,6 +595,9 @@ function label(x, y, txt, anchor, bg = DCOL) {
   t.style.fill = inkOn(bg);
   return { x: lx, y: y - h/2, w, h };
 }
+// 價格標籤上蓋一層可點的透明框：點一下輸入價格（k：改哪個點的價格）
+const priceHit = (d, r, k) => mk('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: 'transparent', class: 'plbl', 'data-id': d.id, 'data-r': 'price', 'data-k': k })
+  .appendChild(document.createElementNS(NS, 'title')).textContent = '點一下輸入價格';
 function drawBox(d, isDraft) { // 框框：有顏色的邊、同色淡底，上下兩條邊的價格標在框的右邊
   const on = d.id === sel || isDraft, col = colorOf(d);
   const xa = xOf(d.a.t), xb = xOf(d.b.t), ya = yP(d.a.p), yb = yP(d.b.p);
@@ -515,9 +605,10 @@ function drawBox(d, isDraft) { // 框框：有顏色的邊、同色淡底，上�
   const x = Math.min(xa, xb), y = Math.min(ya, yb), w = Math.abs(xb - xa), h = Math.abs(yb - ya);
   mk('rect', { x, y, width: w, height: h, fill: rgba(col, 0.12), stroke: col, 'stroke-width': on ? 2 : 1.5, 'stroke-dasharray': isDraft ? '5 4' : '' });
   if (!isDraft) mk('rect', { x, y, width: w, height: h, fill: 'none', stroke: 'transparent', 'stroke-width': 14, class: 'hit', 'data-id': d.id, 'data-r': 'line' });
-  const hiP = Math.max(d.a.p, d.b.p), loP = Math.min(d.a.p, d.b.p);
-  label(x + w + 4, y, (hiP + dOff()).toFixed(0), 'start', col);
-  if (h > 4) label(x + w + 4, y + h, (loP + dOff()).toFixed(0), 'start', col);
+  const hiK = d.a.p >= d.b.p ? 'a' : 'b', loK = hiK === 'a' ? 'b' : 'a'; // 上緣、下緣各是哪個點的價格
+  const r1 = label(x + w + 4, y, (d[hiK].p + dOff()).toFixed(0), 'start', col);
+  if (!isDraft) priceHit(d, r1, hiK);
+  if (h > 4) { const r2 = label(x + w + 4, y + h, (d[loK].p + dOff()).toFixed(0), 'start', col); if (!isDraft) priceHit(d, r2, loK); }
   if (on && !isDraft) for (const r of ['aa', 'bb', 'ab', 'ba']) { // r[0]：x 取哪個點，r[1]：y 取哪個點
     const cx = r[0] === 'a' ? xa : xb, cy = r[1] === 'a' ? ya : yb;
     mk('rect', { x: cx - 5, y: cy - 5, width: 10, height: 10, fill: 'var(--bg)', stroke: col, 'stroke-width': 2, class: 'hdl', 'data-id': d.id, 'data-r': r });
@@ -553,7 +644,7 @@ function drawOne(d, W, H, isDraft) {
   if (!isDraft) mk('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 14, class: 'hit', 'data-id': d.id, 'data-r': 'line' });
   if (d.type === 'h') { // 價格標籤：點一下可以直接輸入價格
     const r = label(W - 2, y1, (d.a.p + dOff()).toFixed(0), 'end', col);
-    if (!isDraft) mk('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: 'transparent', class: 'plbl', 'data-id': d.id, 'data-r': 'price' }).appendChild(document.createElementNS(NS, 'title')).textContent = '點一下輸入價格';
+    if (!isDraft) priceHit(d, r, 'a');
   }
   if (d.type === 'v') label(x1, H - 11, fmtT(d.a.t), 'middle', col);
   if (d.type === 'trend' && on) for (const r of ['a', 'b']) {
@@ -567,6 +658,7 @@ function drawFrame() {
   const W = ts.width(), H = el.clientHeight - ts.height(), rng = ts.getVisibleLogicalRange(), ref = bars.length ? bars[bars.length-1].close : 0;
   const key = [W, H, rng && rng.from, rng && rng.to, yOf(ref), yOf(ref + 100), bars.length, cfg.iv, cfg.sess, ver, !!tool, hideLines, dOff()].join();
   if (key === lastKey) return; lastKey = key;
+  layoutOsc();
   layer.setAttribute('width', W); layer.setAttribute('height', H);
   layer.classList.toggle('on', !!tool);
   layer.textContent = '';
@@ -611,7 +703,8 @@ const finish = ({ type, a, b, off }) => { const d = { type, a, b }; if (type ===
 function commit(d) { d.color = pen[d.type]; if (nearMon) d.k = nearMon; d.id =Date.now().toString(36) + Math.random().toString(36).slice(2, 6); drawings.push(d); sel = d.id; saveDraw(); setTool(null); }
 layer.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
-  e.preventDefault();
+  e.preventDefault(); // 這會讓輸入框收不到失焦，所以自己先套用
+  flushPrice();
   if (tool) {
     const pt = ptOf(e); if (!pt) return;
     if (tool === 'h' || tool === 'v') return commit({ type: tool, a: { t: pt.t, p: pt.p } });
@@ -626,7 +719,7 @@ layer.addEventListener('pointerdown', e => {
   }
   const id = e.target.dataset && e.target.dataset.id; if (!id) return;
   const d = drawings.find(x => x.id === id); if (!d) return;
-  if (e.target.dataset.r === 'price') { sel = id; changed(); return editPrice(d, e.target); }
+  if (e.target.dataset.r === 'price') { sel = id; changed(); return editPrice(d, e.target, e.target.dataset.k || 'a'); }
   sel = id; drag = { mode: e.target.dataset.r, d, start: ptOf(e, false), orig: JSON.parse(JSON.stringify(d)) }; changed();
 });
 window.addEventListener('pointermove', e => {
@@ -661,24 +754,39 @@ window.addEventListener('pointerup', e => {
   drag = null;
 });
 chart.subscribeClick(() => { if (sel) { sel = null; changed(); } });
-// 水平線價格輸入框：Enter 或點別處 → 套用；Esc → 取消。輸入的是目前畫面（近月／次月）的價格
-function editPrice(d, box) {
-  document.querySelector('.pEdit')?.remove();
+// 價格輸入框（水平線、框框上下緣）：Enter 或點別處 → 套用；Esc → 取消；上下鍵微調。輸入的是目前畫面（近月／次月）的價格
+function editPrice(d, box, k) {
+  flushPrice(); document.querySelector('.pEdit')?.remove();
   const r = box.getBoundingClientRect(), w = layer.parentElement.getBoundingClientRect();
   const inp = document.createElement('input');
-  Object.assign(inp, { className: 'pEdit', type: 'text', inputMode: 'decimal', value: (d.a.p + dOff()).toFixed(0) });
-  inp.setAttribute('aria-label', '水平線價格');
-  inp.style.left = (r.right - w.left - 76) + 'px'; inp.style.top = (r.top - w.top + r.height / 2 - 11) + 'px';
+  Object.assign(inp, { className: 'pEdit', type: 'text', inputMode: 'decimal', value: (d[k].p + dOff()).toFixed(0) });
+  inp.setAttribute('aria-label', d.type === 'rect' ? '框框價格' : '水平線價格');
+  const left = d.type === 'rect' ? Math.min(r.left - w.left, w.width - 76) : r.right - w.left - 76; // 框框的標籤在右邊往外長
+  inp.style.left = left + 'px'; inp.style.top = (r.top - w.top + r.height / 2 - 11) + 'px';
   layer.parentElement.appendChild(inp);
   let done = false;
+  // 打開時的價差與價格：輸入的是當時畫面（近月／次月）的價格，期間價差變了也照當時的算；
+  // 套用或取消都只改這個點的價格，不動時間（期間被拖曳過也不會被拉回去）
+  const off0 = dOff(), p0 = d[k].p, setP = p => { d[k] = { ...d[k], p: +p.toFixed(1) }; };
   const close = ok => {
-    if (done) return; done = true;
+    if (done) return; done = true; closePrice = null;
     const v = parseFloat(inp.value.replace(/,/g, ''));
-    if (ok && isFinite(v) && v > 0 && drawings.includes(d)) { d.a = { ...d.a, p: +(v - dOff()).toFixed(1) }; saveDraw(); changed(); }
-    inp.remove();
+    if (drawings.includes(d)) {
+      if (ok && isFinite(v) && v > 0) { setP(v - off0); saveDraw(); }
+      else setP(p0); // 取消：連上下鍵預覽的位置一起還原
+    }
+    changed(); inp.remove();
   };
+  closePrice = close;
   inp.addEventListener('keydown', e => { e.stopPropagation();
-    if (e.key === 'Enter') close(true); else if (e.key === 'Escape') close(false); });
+    if (e.key === 'Enter') close(true); else if (e.key === 'Escape') close(false);
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { // 上下鍵：±1 點，按住 Shift ±10 點；線即時跟著動
+      e.preventDefault();
+      const v = parseFloat(inp.value.replace(/,/g, '')); if (!isFinite(v)) return;
+      const n = Math.round(v) + (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 10 : 1); if (n <= 0) return;
+      inp.value = n; setP(n - off0); changed();
+      const y = yOf(n - off0 + dOff()); if (y != null) inp.style.top = (layer.getBoundingClientRect().top - w.top + y - 11) + 'px'; // 輸入框跟著線移動
+    } });
   inp.addEventListener('blur', () => close(true));
   inp.addEventListener('pointerdown', e => e.stopPropagation());
   setTimeout(() => { inp.focus(); inp.select(); });
@@ -842,8 +950,8 @@ requestAnimationFrame(vpFrame);
 function applyTick(t, p, v) {
   const mt = t - (t % 60);
   const last = base[base.length-1];
-  if (last && last.t === mt) { last.h = Math.max(last.h, p); last.l = Math.min(last.l, p); last.c = p; last.v += v; }
-  else if (!last || mt > last.t) base.push({ t: mt, o: p, h: p, l: p, c: p, v });
+  if (last && last.t === mt) { last.h = Math.max(last.h, p); last.l = Math.min(last.l, p); last.c = p; last.v += v; last.pt = t; }
+  else if (!last || mt > last.t) base.push({ t: mt, o: p, h: p, l: p, c: p, v, pt: t }); // pt：最後一筆成交的時間
   schedule();
 }
 // 伺服器每分鐘用完整 1 分 K 校正已收完的 K 棒
@@ -893,6 +1001,7 @@ async function loadData(first) {
 }
 let live = false;
 async function switchMonth() { // 切換近月／次月：清掉舊月份的資料，重新載入並回到預設畫面
+  flushPrice(); // 輸入框的價格以切換前的月份為準，先套用
   refPx = null; contractMon = null; showContract(); flow = []; renderFlow();
   $('px').textContent = '—'; $('chg').textContent = '';
   if (!live) return; // 模擬資料沒有月份之分
