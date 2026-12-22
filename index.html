@@ -113,6 +113,7 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <button class="tool" data-tool="h" title="水平線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8H15"/></svg>水平線</button>
     <button class="tool" data-tool="v" title="垂直線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1V15"/></svg>垂直線</button>
     <button class="tool" data-tool="rect" title="框框：按住拖曳，或點兩下決定兩個對角；選取後拖四個角可調整大小"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1"/></svg>框框</button>
+    <button class="tool" data-tool="free" title="任意線：按住滑鼠隨手畫，放開就完成；選取後可整條拖曳移動"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 12C3 4 5 4 6 9S10 14 11 7 14 3 15 4"/></svg>任意線</button>
     </div>
     <div class="row">
     <div class="colors">
@@ -128,6 +129,7 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
   <div class="presets">
     <button class="btn" id="presetBtn" aria-expanded="false" aria-controls="presetPop" title="把目前所有畫線存成自訂線圖，之後一鍵載入">線圖 ▾</button>
     <div class="pop" id="presetPop" hidden role="dialog" aria-label="自訂線圖"></div>
+    <input type="file" id="importFile" accept=".json,application/json" hidden>
   </div>
   <button class="btn right" id="autoY" aria-pressed="true" title="開：價格範圍自動跟著 K 棒。直接上下拖曳圖表會關掉，點這裡、按「回到最新」或在圖上點兩下就恢復">自動縮放</button>
   <button class="btn" id="latest">回到最新</button>
@@ -334,9 +336,23 @@ function macd(bars) { // MACD(12,26,9)：DIF = EMA12 − EMA26，MACD = DIF 的 
     oH.push({ ...pt2(t, h), color: h >= 0 ? 'rgba(239,68,68,.6)' : 'rgba(34,197,94,.6)' }); }
   return { o1, o2, o3: [], oH };
 }
+// RSI 鈍化區：RSI6 ≥ 80（高檔，紅底）或 ≤ 20（低檔，綠底）的 K 棒在副圖整欄塗底色。
+// oZ 和 bars 一一對應（不在區內的是空白點），即時更新時最後一根才能從有色變回空白
+const RSI_HI = 80, RSI_LO = 20, ZONE_HI = 'rgba(239,68,68,.22)', ZONE_LO = 'rgba(34,197,94,.22)';
+function rsiCalc(b) {
+  const r6 = rsiOf(b, 6), off = b.length - r6.length;
+  const oZ = b.map((x, i) => { const v = i >= off ? r6[i - off].value : null;
+    return v >= RSI_HI ? { time: x.time, value: 100, color: ZONE_HI } : v != null && v <= RSI_LO ? { time: x.time, value: 100, color: ZONE_LO } : { time: x.time }; });
+  return { o1: r6, o2: rsiOf(b, 12), o3: [], oH: [], oZ };
+}
+function zoneRun(i) { // 第 i 根在鈍化區的話：回傳 [1 高檔 / -1 低檔, 連續幾根]
+  const z = ind.oZ || [], c = z[i] && z[i].color; if (!c) return null;
+  let n = 0; while (i - n >= 0 && z[i - n].color === c) n++;
+  return [c === ZONE_HI ? 1 : -1, n];
+}
 const OSC = { // 副圖：名稱、各條線的標籤（對應 o1、o2、o3、oH）、參考線
   kdj: { name: 'KDJ(9,3,3)', calc: kdj, labels: { o1: 'K', o2: 'D', o3: 'J' }, refs: [20, 80] },
-  rsi: { name: 'RSI', calc: b => ({ o1: rsiOf(b, 6), o2: rsiOf(b, 12), o3: [], oH: [] }), labels: { o1: 'RSI6', o2: 'RSI12' }, refs: [30, 70] },
+  rsi: { name: 'RSI', calc: rsiCalc, labels: { o1: 'RSI6', o2: 'RSI12' }, refs: [RSI_LO, RSI_HI], refCols: ['#22c55e99', '#ef444499'] },
   macd: { name: 'MACD(12,26,9)', calc: macd, labels: { o1: 'DIF', o2: 'MACD', oH: 'OSC' }, refs: [0] },
 };
 
@@ -363,6 +379,7 @@ const S = {
 };
 const indSeries = { ma5: [S.ma5], ma10: [S.ma10], ma20: [S.ma20], boll: [S.bU, S.bM, S.bL], vp: [] };
 // 副圖：放在成交量下方（同一張圖、獨立的價格刻度 osc）
+S.oZ = chart.addHistogramSeries({ priceScaleId: 'osc', priceLineVisible: false, lastValueVisible: false, base: 0 }); // RSI 鈍化區底色（最先建立，畫在最底層）
 S.oH = chart.addHistogramSeries({ priceScaleId: 'osc', priceLineVisible: false, lastValueVisible: false, base: 0 });
 const OSC_COL = { o1: css('--ma5'), o2: css('--ma10'), o3: css('--ma20') };
 for (const k in OSC_COL) S[k] = line(OSC_COL[k], { priceScaleId: 'osc' });
@@ -373,9 +390,9 @@ function applyOsc() { // 開關副圖：調整主圖、成交量的上下邊界�
   const on = cfg.osc.on, o = OSC[cfg.osc.k];
   chart.priceScale('right').applyOptions({ scaleMargins: on ? { top: 0.06, bottom: 0.42 } : { top: 0.08, bottom: 0.24 } });
   chart.priceScale('vol').applyOptions({ scaleMargins: on ? { top: 0.60, bottom: 0.25 } : { top: 0.8, bottom: 0 } });
-  for (const k of ['o1', 'o2', 'o3', 'oH']) S[k].applyOptions({ visible: on });
+  for (const k of ['o1', 'o2', 'o3', 'oH', 'oZ']) S[k].applyOptions({ visible: on });
   oscRefs.forEach(r => S.o1.removePriceLine(r));
-  oscRefs = on ? o.refs.map(p => S.o1.createPriceLine({ price: p, color: '#3a4654', lineWidth: 1, lineStyle: 2, axisLabelVisible: false })) : [];
+  oscRefs = on ? o.refs.map((p, i) => S.o1.createPriceLine({ price: p, color: (o.refCols || [])[i] || '#3a4654', lineWidth: 1, lineStyle: 2, axisLabelVisible: false })) : [];
   $('osc').hidden = !on;
   $('oscBtn').setAttribute('aria-pressed', on);
   for (const b of $('oscSeg').children) b.setAttribute('aria-pressed', b.dataset.v === cfg.osc.k);
@@ -392,7 +409,7 @@ function compute() {
   dataVer++;
   bars = aggregate(cfg.iv, cfg.sess);
   const b = boll(bars);
-  const o = cfg.osc.on ? OSC[cfg.osc.k].calc(bars) : { o1: [], o2: [], o3: [], oH: [] }; // 副圖關著就不算
+  const o = { oZ: [], ...(cfg.osc.on ? OSC[cfg.osc.k].calc(bars) : { o1: [], o2: [], o3: [], oH: [] }) }; // 副圖關著就不算；不是 RSI 時鈍化底色清空
   ind = { ma5: sma(bars, 5), ma10: sma(bars, 10), ma20: sma(bars, 20), bU: b.up, bM: b.mid, bL: b.lo, ...o };
 }
 const volPt = x => ({ time: x.time, value: x.volume, color: x.close >= x.open ? 'rgba(239,68,68,.45)' : 'rgba(34,197,94,.45)' });
@@ -454,7 +471,9 @@ function legend(t) {
     <div class="row">${ma}${bo}</div>`;
   if (cfg.osc.on) { const o = OSC[cfg.osc.k], col = k => k === 'oH' ? (valAt(ind.oH, b.time) >= 0 ? 'var(--up)' : 'var(--dn)') : OSC_COL[k];
     $('oscLg').innerHTML = `<span style="color:var(--mute)">${o.name}</span>` + Object.entries(o.labels)
-      .map(([k, n]) => `<span style="color:${col(k)}">${n} ${f(valAt(ind[k], b.time))}</span>`).join(''); }
+      .map(([k, n]) => `<span style="color:${col(k)}">${n} ${f(valAt(ind[k], b.time))}</span>`).join('');
+    const zr = cfg.osc.k === 'rsi' && zoneRun(i);
+    if (zr) $('oscLg').innerHTML += `<span class="${zr[0] > 0 ? 'up' : 'dn'}">${zr[0] > 0 ? '高檔鈍化' : '低檔鈍化'}（連續 ${zr[1]} 根）</span>`; }
 }
 chart.subscribeCrosshairMove(p => { hovering = !!(p && p.time); legend(hovering ? p.time : null); });
 
@@ -543,6 +562,7 @@ function rebase(lines) { // 把線換成目前近月的價格；回傳有沒有�
     if (d.k === nearMon) continue;
     const g = rollGap(d.k, nearMon); if (g == null) continue; // 還不知道價差：先不動，之後知道了再調
     for (const f of ['a', 'b', 'c', 'd']) if (d[f]) d[f] = { ...d[f], p: +(d[f].p + g).toFixed(1) };
+    if (d.pts) d.pts = d.pts.map(q => ({ ...q, p: +(q.p + g).toFixed(1) }));
     d.k = nearMon; ch = true;
   }
   return ch;
@@ -582,7 +602,7 @@ const mk = (tag, attrs, parent = layer) => { const n = document.createElementNS(
 const BOX = css('--up');
 const PALETTE = ['#fb923c', '#ef4444', '#facc15', '#22c55e', '#22d3ee', '#3b82f6', '#a855f7', '#ec4899', '#e5e7eb', '#94a3b8'];
 const CKEY = 'txf-draw-colors-v1';
-let pen = { trend: DCOL, chan: DCOL, h: DCOL, v: DCOL, rect: BOX };
+let pen = { trend: DCOL, chan: DCOL, h: DCOL, v: DCOL, rect: BOX, free: DCOL };
 try { pen = { ...pen, ...(JSON.parse(localStorage.getItem(CKEY)) || {}) }; } catch {}
 const savePen = () => { try { localStorage.setItem(CKEY, JSON.stringify(pen)); } catch {} };
 const colorOf = d => d.color || (d.id ? (d.type === 'rect' ? BOX : DCOL) : pen[d.type]); // 舊的線沒存顏色 → 預設色；畫到一半的草稿 → 目前筆色
@@ -631,7 +651,16 @@ function drawChan(d, isDraft) {
   if (on && !isDraft) for (const k in P)
     mk('circle', { cx: X[k], cy: Y[k], r: 5, fill: 'var(--bg)', stroke: col, 'stroke-width': 2, class: 'hdl', 'data-id': d.id, 'data-r': k });
 }
+function drawFree(d, isDraft) { // 任意線：一串（時間, 價格）點連成折線，時間可以落在 K 棒之間
+  const on = d.id === sel || isDraft, col = colorOf(d), xy = [];
+  for (const q of d.pts) { const x = xOf(q.t), y = yP(q.p); if (x != null && y != null) xy.push(`${x.toFixed(1)},${y.toFixed(1)}`); }
+  if (xy.length < 2) return;
+  const points = xy.join(' ');
+  mk('polyline', { points, fill: 'none', stroke: col, 'stroke-width': on ? 2.5 : 1.8, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' });
+  if (!isDraft) mk('polyline', { points, fill: 'none', stroke: 'transparent', 'stroke-width': 14, class: 'hit', 'data-id': d.id, 'data-r': 'line' });
+}
 function drawOne(d, W, H, isDraft) {
+  if (d.type === 'free') return drawFree(d, isDraft);
   if (d.type === 'rect') return drawBox(d, isDraft);
   if (d.type === 'chan') return drawChan(d, isDraft);
   const on = d.id === sel || isDraft, dash = isDraft ? '5 4' : '', col = colorOf(d);
@@ -665,7 +694,7 @@ function drawFrame() {
   mk('rect', { width: W, height: H, fill: 'transparent' });
   if (!bars.length) return;
   if (!hideLines) for (const d of drawings) drawOne(d, W, H, false);
-  if (draft && draft.b) drawOne(draft, W, H, true);
+  if (draft && (draft.b || (draft.pts && draft.pts.length > 1))) drawOne(draft, W, H, true);
 }
 requestAnimationFrame(drawFrame);
 // 顏色按鈕顯示：選取的線 → 那條線的顏色；正在用的工具 → 該工具的顏色；否則斜線的顏色
@@ -699,7 +728,7 @@ function setTool(t) { if (t && hideLines) setHidden(false); /* 要畫新線時�
   const tb = t && $('drawTools').querySelector(`[data-tool="${t}"]`), db = $('drawBtn'); // 畫線按鈕顯示目前工具
   db.textContent = tb ? `畫線：${tb.textContent.trim()} ▾` : '畫線 ▾'; db.setAttribute('aria-pressed', !!tb);
   changed(); }
-const finish = ({ type, a, b, off }) => { const d = { type, a, b }; if (type === 'chan') [d.c, d.d] = chanCD({ a, b, off }); return d; };
+const finish = ({ type, a, b, off, pts }) => { if (type === 'free') return { type, pts }; const d = { type, a, b }; if (type === 'chan') [d.c, d.d] = chanCD({ a, b, off }); return d; };
 function commit(d) { d.color = pen[d.type]; if (nearMon) d.k = nearMon; d.id =Date.now().toString(36) + Math.random().toString(36).slice(2, 6); drawings.push(d); sel = d.id; saveDraw(); setTool(null); }
 layer.addEventListener('pointerdown', e => {
   if (e.button !== 0) return;
@@ -708,6 +737,11 @@ layer.addEventListener('pointerdown', e => {
   if (tool) {
     const pt = ptOf(e); if (!pt) return;
     if (tool === 'h' || tool === 'v') return commit({ type: tool, a: { t: pt.t, p: pt.p } });
+    if (tool === 'free') { // 任意線：時間用滑鼠的實際位置（不對齊 K 棒），價格不吸附高低點
+      const q = ptOf(e, false); if (!q) return;
+      draft = { type: 'free', pts: [{ t: lToT(q.lr), p: q.p }] };
+      drag = { mode: 'draw', x0: e.clientX, y0: e.clientY, lx: e.clientX, ly: e.clientY }; changed(); return;
+    }
     if (draft) { draft.b = { t: pt.t, p: pt.p }; return commit(finish(draft)); } // 第二次點擊
     if (tool === 'chan') { // 起點吸附到這根 K 棒較近的最高或最低點，另一條平行線放在另一端
       const k = bars[pt.l]; if (!k) return;
@@ -723,6 +757,11 @@ layer.addEventListener('pointerdown', e => {
   sel = id; drag = { mode: e.target.dataset.r, d, start: ptOf(e, false), orig: JSON.parse(JSON.stringify(d)) }; changed();
 });
 window.addEventListener('pointermove', e => {
+  if (tool === 'free') { // 按住才畫；滑鼠移動超過 2px 才加一個點，避免點太密
+    if (!draft || !drag || Math.hypot(e.clientX - drag.lx, e.clientY - drag.ly) < 2) return;
+    const q = ptOf(e, false); if (!q) return;
+    draft.pts.push({ t: lToT(q.lr), p: q.p }); drag.lx = e.clientX; drag.ly = e.clientY; changed(); return;
+  }
   if ((tool === 'trend' || tool === 'rect' || tool === 'chan') && draft) { const pt = ptOf(e); if (pt) { draft.b = { t: pt.t, p: pt.p }; changed(); } return; }
   if (!drag || drag.mode === 'draw' || !drag.start) return;
   const { d, orig, start, mode } = drag;
@@ -743,13 +782,15 @@ window.addEventListener('pointermove', e => {
   else { const pt = ptOf(e, false); if (!pt) return;
     const dl = Math.round(pt.lr - start.lr), dp = pt.p - start.p;
     const move = q => ({ t: d.type === 'h' ? q.t : lToT(tToL(q.t) + dl), p: d.type === 'v' ? q.p : +(q.p + dp).toFixed(1) });
-    d.a = move(orig.a); if (orig.b) d.b = move(orig.b); }
+    if (orig.pts) d.pts = orig.pts.map(move);
+    else { d.a = move(orig.a); if (orig.b) d.b = move(orig.b); } }
   changed();
 });
 window.addEventListener('pointerup', e => {
   if (!drag) return;
   if (drag.mode === 'draw') { // 拖曳超過 5px 就完成；否則等第二次點擊
-    if (draft && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 5) commit(finish(draft));
+    if (draft && draft.type === 'free') { if (draft.pts.length > 1) commit(finish(draft)); else { draft = null; changed(); } } // 任意線沒有「點兩下」模式
+    else if (draft && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 5) commit(finish(draft));
   } else saveDraw();
   drag = null;
 });
@@ -826,7 +867,10 @@ function renderPresets() {
       + `<button class="tool" data-act="save" data-i="${i}">儲存</button>`
       + `<button class="tool" data-act="del" data-i="${i}" ${s ? '' : 'disabled'}>刪除</button></div>`;
   }
-  $('presetPop').innerHTML = h + '<p class="hint">儲存：把目前畫面上所有線存進這一組。載入：用這一組取代目前的線。</p>';
+  h += '<div class="slot"><span>整包搬到別台電腦<small>目前的線＋三組線圖＋顏色</small></span>'
+    + '<button class="tool" data-act="export">匯出檔案</button>'
+    + '<button class="tool" data-act="import">匯入檔案</button></div>';
+  $('presetPop').innerHTML = h + '<p class="hint">儲存：把目前畫面上所有線存進這一組。載入：用這一組取代目前的線。<br>匯出：下載一個 .json 檔；到別台電腦開這個網頁，按「匯入檔案」選它即可。</p>';
 }
 function showPresets(open) { const pop = $('presetPop'); pop.hidden = !open; $('presetBtn').setAttribute('aria-expanded', open); if (open) renderPresets(); }
 $('presetBtn').addEventListener('click', e => { e.stopPropagation(); showPresets($('presetPop').hidden); });
@@ -834,6 +878,8 @@ document.addEventListener('pointerdown', e => { if (!$('presetPop').hidden && !e
 $('presetPop').addEventListener('click', e => {
   e.stopPropagation();
   const b = e.target.closest('button[data-act]'); if (!b) return;
+  if (b.dataset.act === 'export') return exportPack();
+  if (b.dataset.act === 'import') return $('importFile').click();
   const i = +b.dataset.i, s = presets[i], name = `自訂線圖${i + 1}`;
   if (b.dataset.act === 'save') {
     if (!drawings.length) return alert('目前沒有任何畫線可以儲存');
@@ -850,6 +896,36 @@ $('presetPop').addEventListener('click', e => {
     presets[i] = null; savePresets();
   }
   renderPresets();
+});
+// ---------- 匯出／匯入：目前的線、三組自訂線圖、畫線顏色打包成一個 JSON 檔，換電腦時用 ----------
+const PACK = 'txf-draw-pack';
+function exportPack() {
+  flushPrice();
+  const pack = { app: PACK, v: 1, at: Date.now(), drawings, presets, pen };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(pack, null, 1)], { type: 'application/json' }));
+  const d = new Date(), p = n => String(n).padStart(2, '0');
+  const a = document.createElement('a');
+  a.href = url; a.download = `台指期畫線_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}.json`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+const okLines = a => Array.isArray(a) && a.every(d => d && typeof d === 'object' && typeof d.type === 'string');
+$('importFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; // 清掉，同一個檔案可以再選一次
+  if (!f) return;
+  let pk;
+  try { pk = JSON.parse(await f.text()); } catch { return alert('這個檔案不是正確的畫線匯出檔（無法讀取 JSON）'); }
+  const pr = pk && Array.isArray(pk.presets) ? pk.presets.slice(0, NSLOT).map(s => s && okLines(s.lines) ? s : null) : null;
+  if (!pk || pk.app !== PACK || !okLines(pk.drawings) || !pr) return alert('這個檔案不是正確的畫線匯出檔');
+  const nP = pr.filter(Boolean).length;
+  if (!confirm(`匯入 ${fmtTime(pk.at || 0)} 匯出的檔案：目前的線 ${pk.drawings.length} 條、自訂線圖 ${nP} 組。\n會取代這台電腦上目前的線、三組自訂線圖和畫線顏色，確定嗎？`)) return;
+  flushPrice();
+  drawings = pk.drawings; rebase(drawings); sel = null; saveDraw(); // 匯出時若是舊合約，換成目前近月的價格
+  presets = pr; savePresets();
+  if (pk.pen && typeof pk.pen === 'object') { for (const k in pen) if (/^#[0-9a-f]{6}$/i.test(pk.pen[k])) pen[k] = pk.pen[k]; savePen(); }
+  setTool(null); showPresets(false);
+  if (hideLines) setHidden(false); else changed();
+  alert(`匯入完成：目前的線 ${drawings.length} 條、自訂線圖 ${nP} 組`);
 });
 
 window.addEventListener('keydown', e => {
