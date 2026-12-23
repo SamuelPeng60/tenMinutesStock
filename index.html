@@ -112,7 +112,7 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <button class="tool" data-tool="chan" title="雙斜線：在 K 棒上端附近按下會吸附最高點、另一條平行線出現在最低點（在下端按則相反），拖曳決定斜率。選取後：拖中間色帶兩條一起移動、拖單條線各自移動、拖端點改斜率並保持平行"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 10L10 1M6 15L15 6"/></svg>雙斜線</button>
     <button class="tool" data-tool="h" title="水平線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 8H15"/></svg>水平線</button>
     <button class="tool" data-tool="v" title="垂直線：點一下放置"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1V15"/></svg>垂直線</button>
-    <button class="tool" data-tool="rect" title="框框：按住拖曳，或點兩下決定兩個對角；選取後拖四個角可調整大小"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1"/></svg>框框</button>
+    <button class="tool" data-tool="rect" title="框框：按住拖曳，或點兩下決定兩個對角；選取後拖邊框可左右移動、拖四個角可左右拉長縮短（上下緣價格都鎖住，點右邊的價格可直接輸入）"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="10" rx="1"/></svg>框框</button>
     <button class="tool" data-tool="free" title="任意線：按住滑鼠隨手畫，放開就完成；選取後可整條拖曳移動"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1 12C3 4 5 4 6 9S10 14 11 7 14 3 15 4"/></svg>任意線</button>
     </div>
     <div class="row">
@@ -777,11 +777,11 @@ window.addEventListener('pointermove', e => {
       for (const k of mode === 'band' ? 'abcd' : mode === 'L1' ? 'ab' : 'cd') d[k] = shift(orig[k], dl, dp);
     }
   } else if (mode === 'a' || mode === 'b') { const pt = ptOf(e); if (pt) d[mode] = { t: pt.t, p: pt.p }; }
-  else if (mode.length === 2) { const pt = ptOf(e); // 框框的角：時間改 mode[0] 那個點，價格改 mode[1] 那個點
-    if (pt) { d[mode[0]] = { ...d[mode[0]], t: pt.t }; d[mode[1]] = { ...d[mode[1]], p: pt.p }; } }
+  else if (mode.length === 2) { const pt = ptOf(e); // 框框的角：只改 mode[0] 那個點的時間，上下緣價格鎖住（改價格請點右邊的價格標籤輸入）
+    if (pt) d[mode[0]] = { ...d[mode[0]], t: pt.t }; }
   else { const pt = ptOf(e, false); if (!pt) return;
     const dl = Math.round(pt.lr - start.lr), dp = pt.p - start.p;
-    const move = q => ({ t: d.type === 'h' ? q.t : lToT(tToL(q.t) + dl), p: d.type === 'v' ? q.p : +(q.p + dp).toFixed(1) });
+    const move = q => ({ t: d.type === 'h' ? q.t : lToT(tToL(q.t) + dl), p: d.type === 'v' || d.type === 'rect' ? q.p : +(q.p + dp).toFixed(1) }); // 框框整個拖：只左右移動，上下緣價格鎖住
     if (orig.pts) d.pts = orig.pts.map(move);
     else { d.a = move(orig.a); if (orig.b) d.b = move(orig.b); } }
   changed();
