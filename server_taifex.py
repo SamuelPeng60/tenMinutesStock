@@ -15,6 +15,7 @@
 3. 更早的 1 分 K：期交所「前 30 個交易日期貨每筆成交資料」下載檔，一個檔約 5 秒，
    所以放在背景下載，補完再通知瀏覽器重新載入。存在 taifex_1m.json，之後只補新的日子。
 4. 即時：每 2 秒抓一次行情資訊網報價推給瀏覽器；每分鐘再用 1 分 K 校正已收完的 K 棒高低點。
+5. 長時間開著：每個交易日 15:30 後自動補當天的日 K 與逐筆檔（還沒公布就每小時再試）；電腦睡眠醒來會立刻補資料。
 
 行情資訊網不是正式公開的 API，期交所改版就可能失效。
 
@@ -38,6 +39,7 @@ import math
 import os
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -45,6 +47,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 HERE = Path(__file__).parent
@@ -62,6 +65,9 @@ KEEP_DAYS = 21       # 存檔保留幾個日曆天
 DAILY_COUNT = 50     # 日 K 回傳幾根
 DAILY_MONTHS = 4     # 日 K 抓幾個月（含本月；50 個交易日約 2.5 個月）
 STARTUP_TIMEOUT = 4  # 啟動時等期交所最多幾秒，超過就先開站
+SRC_DOWN_SEC = 15    # 連續幾秒抓不到任何來源，就告訴瀏覽器「資料來源中斷」
+PUBLISH_MIN = 15 * 60 + 30  # 當天的日 K 與逐筆檔大約這個時間之後才會公布
+CATCH_UP_SEC = 3600  # 還沒公布時，隔多久再試一次
 
 DAY_S, DAY_E, NIGHT_S, NIGHT_E = 8 * 60 + 45, 13 * 60 + 45, 15 * 60, 5 * 60
 
@@ -89,7 +95,8 @@ done_days: set[str] = set()  # 已下載過逐筆成交檔的交易日（YYYY-MM
 rolls: dict[str, dict] = {}
 clients: set[WebSocket] = set()
 # skew：期交所時間 − 本機時間（秒）；mis_down_until：行情資訊網連不上時，到這個時間前改用首頁行情
-state = {"skew": 0.0, "refreshed": 0.0, "mis_down_until": 0.0}
+# src：資料來源狀態 ok（行情資訊網）／backup（首頁備援，只有近月）／down（都抓不到）；src_ok：最近一次抓到的時間
+state = {"skew": 0.0, "refreshed": 0.0, "mis_down_until": 0.0, "src": "down", "src_ok": 0.0, "err": ""}
 
 
 # ---------------------------------------------------------------- 工具
@@ -144,12 +151,46 @@ def post(path: str, payload: dict) -> dict:
 def market_to_poll() -> str | None:
     """依期交所時間決定抓日盤('0')或夜盤('1')，前後多留幾分鐘。"""
     now = tw_now()
-    m = now.hour * 60 + now.minute
+    m, wd = now.hour * 60 + now.minute, now.weekday()
+    if wd == 6 or (wd == 5 and m > NIGHT_E + 5) or (wd == 0 and m < DAY_S - 5):  # 週六清晨夜盤收盤後 ~ 週一開盤前
+        return None
     if DAY_S - 5 <= m <= DAY_E + 5:
         return "0"
     if m >= NIGHT_S - 5 or m <= NIGHT_E + 5:
         return "1"
     return None
+
+
+def in_session(t: int) -> bool:
+    m = t % 86400 // 60
+    return DAY_S <= m < DAY_E or m >= NIGHT_S or m < NIGHT_E
+
+
+def session_over(mkt: str) -> bool:
+    """這一盤是否已經收盤超過一分鐘。"""
+    now = tw_now()
+    m = now.hour * 60 + now.minute
+    return not DAY_S <= m <= DAY_E if mkt == "0" else NIGHT_E < m < NIGHT_S
+
+
+def err_text(e: Exception) -> str:
+    if isinstance(e, urllib.error.HTTPError):
+        return f"期交所拒絕連線（HTTP {e.code}）" if e.code in (403, 429) else f"期交所回應 HTTP {e.code}"
+    return str(e) or type(e).__name__
+
+
+async def set_src(kind: str | None, err: Exception | None = None):
+    """記錄資料來源狀態，有變化就通知瀏覽器。kind=None 表示這次抓取失敗。"""
+    if kind:
+        state["src_ok"], state["err"] = time.time(), ""
+    else:
+        state["err"] = err_text(err) if err else ""
+        if time.time() - state["src_ok"] < SRC_DOWN_SEC:  # 偶爾失敗一次不算
+            return
+        kind = "down"
+    if kind != state["src"]:
+        state["src"] = kind
+        await broadcast({"src": kind, "err": state["err"]})
 
 
 # ---------------------------------------------------------------- 行情資訊網
@@ -221,7 +262,8 @@ def trade_time(q: dict, mkt: str) -> int | None:
     sec = day_epoch(d) + int(t[:2]) * 3600 + int(t[2:4]) * 60 + int(t[4:6])
     if mkt == "1" and int(t[:2]) < 15:  # 夜盤過午夜後 CDate 仍是開盤那天
         sec += 86400
-    return clamp_close(sec)
+    # 收盤那一刻的成交算在最後一根的最後一秒（不能只減 60 秒：會比前一筆還早而被當成舊資料丟掉）
+    return sec - sec % 60 - 1 if clamp_close(sec) != sec else sec
 
 
 def mis_1m(sid: str, mkt: str) -> list[dict]:
@@ -262,7 +304,7 @@ async def refresh_recent() -> int:
     n = 0
     for mkt, r in zip(("1", "0"), results):  # 先夜盤再日盤
         if isinstance(r, Exception):
-            print("行情資訊網 1 分 K 失敗：", r)
+            print("行情資訊網 1 分 K 失敗：", err_text(r))
             continue
         for rank, (q, b, sid) in r.items():
             f = feeds[rank]
@@ -274,6 +316,12 @@ async def refresh_recent() -> int:
                 t = trade_time(q, mkt) or 0
                 if t >= f.ref_t:
                     f.ref_t, f.ref = t, float(q["CRefPrice"])
+    errs = [r for r in results if isinstance(r, Exception)]
+    if len(errs) < len(results):
+        state["mis_down_until"] = 0.0
+        await set_src("ok")
+    else:
+        await set_src(None, errs[0])
     return n
 
 
@@ -308,11 +356,12 @@ def fetch_daily(start: dt.date, end: dt.date) -> dict[int, dict[str, dict]]:
     return out
 
 
-async def load_daily():
-    """最近幾個日曆月同時抓。"""
+async def load_daily(n_months: int = DAILY_MONTHS):
+    """最近幾個日曆月同時抓；有新資料就通知瀏覽器重新載入。"""
+    changed = False
     today = tw_now().date()
     ranges, y, m = [], today.year, today.month
-    for _ in range(DAILY_MONTHS):
+    for _ in range(n_months):
         end = min(dt.date(y + m // 12, m % 12 + 1, 1) - dt.timedelta(days=1), today)
         ranges.append((dt.date(y, m, 1), end))
         y, m = (y, m - 1) if m > 1 else (y - 1, 12)
@@ -320,22 +369,30 @@ async def load_daily():
                                    return_exceptions=True)
     for (s, _), r in zip(ranges, results):
         if isinstance(r, Exception):
-            print(f"日 K {s:%Y-%m} 失敗：", r)
+            print(f"日 K {s:%Y-%m} 失敗：", err_text(r))
         else:
             for rank, d in r.items():
                 for day, v in d.items():
-                    feeds[rank].daily.setdefault(day, {}).update(v)
+                    cur = feeds[rank].daily.setdefault(day, {})
+                    if {**cur, **v} != cur:
+                        cur.update(v)
+                        changed = True
+    if changed:
+        await broadcast({"reload": True})
 
 
 # ---------------------------------------------------------------- 逐筆成交下載檔（背景）
 def tick_file_bars(date: dt.date) -> dict[int, list[dict]] | None:
-    """下載某交易日的逐筆成交檔（含前一晚夜盤 + 當天日盤），組成近月與次月 TX 的 1 分 K：{rank: K 棒}。"""
+    """下載某交易日的逐筆成交檔（含前一晚夜盤 + 當天日盤），組成近月與次月 TX 的 1 分 K：{rank: K 棒}。
+    假日或還沒公布回傳 None；被拒絕、連不上等真正的失敗會丟出例外。"""
     req = urllib.request.Request(TICK_ZIP.format(date), headers=UA)
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             raw = r.read()
-    except Exception:
-        return None
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
     if raw[:2] != b"PK":  # 假日或還沒公布：回傳的不是 zip
         return None
     z = zipfile.ZipFile(io.BytesIO(raw))
@@ -395,15 +452,22 @@ async def backfill_history():
 
     async def one(d):
         async with sem:
-            return d, await asyncio.to_thread(tick_file_bars, d)
+            try:
+                return d, await asyncio.to_thread(tick_file_bars, d)
+            except Exception as e:
+                return d, e
 
     async def batch(days):
-        got = 0
+        got, failed = 0, []
         for d, r in await asyncio.gather(*(one(d) for d in days)):
-            if r:
+            if isinstance(r, Exception):
+                failed.append((d, r))
+            elif r:
                 done_days.add(d.isoformat())
                 for rank, b in r.items():  # 行情資訊網的資料較新，不覆蓋
                     got += len(merge(feeds[rank].bars, b, overwrite=False))
+        if failed:
+            print(f"逐筆成交檔有 {len(failed)} 天下載失敗（{failed[0][0]} 起）：{err_text(failed[0][1])}")
         save()  # 幾十毫秒；在主迴圈做，避免和即時更新同時改 bars
         if got:
             await broadcast({"reload": True})
@@ -411,7 +475,7 @@ async def backfill_history():
 
     # 最新的一天先抓（盤前行情網查不到上一個夜盤，要靠它），讓畫面先更新；再補其餘的
     got = await batch(todo[:1]) + await batch(todo[1:])
-    print(f"背景下載完成，新增 {got} 根 1 分 K（近月 {len(feeds[1].bars)} 根、次月 {len(feeds[2].bars)} 根）")
+    print(f"背景下載結束，新增 {got} 根 1 分 K（近月 {len(feeds[1].bars)} 根、次月 {len(feeds[2].bars)} 根）")
 
 
 # ---------------------------------------------------------------- 即時
@@ -476,6 +540,9 @@ async def handle(f: Feed, quotes: list[dict], mkt: str):
         f.flow.clear()
     dv = max(vol - f.vol, 0)
     f.vol = vol
+    # 首頁備援沒有成交時間（用現在時間代替）：量沒增加或不在盤中就不是新成交，不能產生 K 棒（例如國定假日）
+    if q.get("fallback") and (not dv or not in_session(t)):
+        return
     # 買賣方向（推估）：成交價碰到上一刻的賣價＝主動買、碰到買價＝主動賣；介於中間就看價格往上或往下
     side, bid, ask, px = 0, f.bid, f.ask, f.px
     if ask and p >= ask:
@@ -501,7 +568,8 @@ async def correct_bars(f: Feed):
         return
     sid, mkt, _ = f.key
     live_min = f.last_t - f.last_t % 60
-    fixed = [b for b in await asyncio.to_thread(mis_1m, sid, mkt) if b["t"] < live_min]
+    end = live_min + 60 if session_over(mkt) else live_min  # 收盤後連最後一根也校正
+    fixed = [b for b in await asyncio.to_thread(mis_1m, sid, mkt) if b["t"] < end]
     changed = merge(f.bars, fixed)
     if changed:
         await broadcast({"m": f.rank, "fix": changed})
@@ -549,12 +617,14 @@ async def poll_once():
                 if state["mis_down_until"]:
                     print("行情資訊網恢復，改回主要來源")
                     state["mis_down_until"] = 0.0
+                await set_src("ok")
             except Exception as e:
                 if not state["mis_down_until"]:
-                    print(f"行情資訊網連不上（{e}），改用期交所首頁行情（只有近月），每 60 秒試一次主要來源")
+                    print(f"行情資訊網連不上（{err_text(e)}），改用期交所首頁行情（只有近月），每 60 秒試一次主要來源")
                 state["mis_down_until"] = time.time() + 60
         if quotes is None:
             quotes = await asyncio.to_thread(www_quote_list, mkt)
+            await set_src("backup")
         for f in feeds.values():
             await handle(f, quotes, mkt)
     return mkt
@@ -566,6 +636,9 @@ async def poller():
     while True:
         try:
             if await poll_once() is None:
+                if last_save is not None:  # 剛休市：把最後的資料存檔一次
+                    save()
+                    last_save = None
                 await asyncio.sleep(30)
                 continue
             if loop.time() - last_fix > 60 and not state["mis_down_until"]:
@@ -578,26 +651,72 @@ async def poller():
             delay = POLL_SEC
         except Exception as e:
             delay = min(delay * 2, 60)  # 出錯就放慢，避免狂打期交所
-            print(f"抓取失敗（{delay:.0f} 秒後重試）：{e}")
-        if loop.time() - last_save > 60:
+            print(f"抓取失敗（{delay:.0f} 秒後重試）：{err_text(e)}")
+            await set_src(None, e)
+        if last_save is None or loop.time() - last_save > 60:
             save()  # 幾十毫秒；在主迴圈做，避免和即時更新同時改 bars
             last_save = loop.time()
         await asyncio.sleep(delay)
+
+
+def missing_latest() -> bool:
+    """最近一個應該已經公布的交易日（平日 15:30 後），日 K 或逐筆檔是不是還沒有。"""
+    now = tw_now()
+    d = now.date()
+    if now.hour * 60 + now.minute < PUBLISH_MIN:
+        d -= dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= dt.timedelta(days=1)
+    day = d.isoformat()
+    return day not in done_days or "day" not in feeds[1].daily.get(day, {})
+
+
+async def maintain():
+    """長時間開著時的維護：睡眠醒來補資料、來源中斷時在休市期間重試、每天補日 K 與逐筆檔。"""
+    last = tried = retried = time.time()
+    while True:
+        await asyncio.sleep(60)
+        now = time.time()
+        try:
+            slept = now - last > 180  # 本來 60 秒一輪，隔太久代表電腦睡眠過
+            if slept:
+                print(f"偵測到暫停了 {(now - last) / 60:.0f} 分鐘，補抓資料")
+                tried = 0
+            if slept or (state["src"] == "down" and market_to_poll() is None and now - retried >= 300):
+                retried = now
+                if await refresh_recent():
+                    await broadcast({"reload": True})
+            if now - tried >= CATCH_UP_SEC and missing_latest():
+                tried = now
+                await load_daily(2)
+                await backfill_history()
+        except Exception as e:
+            print("維護工作失敗：", err_text(e))
+        last = time.time()
+
+
+async def reload_when_done(tasks):
+    """啟動時逾時的下載在背景抓完後，通知瀏覽器重新載入。"""
+    await asyncio.gather(*tasks, return_exceptions=True)
+    await broadcast({"reload": True})
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     t0 = time.time()
     load()
+    late = []
     startup = [asyncio.create_task(refresh_recent()), asyncio.create_task(load_daily())]
     try:  # 最近一盤的 1 分 K 與日 K 同時抓，最多等 STARTUP_TIMEOUT 秒；逾時就讓它們在背景抓完，不中斷
         await asyncio.wait_for(asyncio.shield(asyncio.gather(*startup)), STARTUP_TIMEOUT)
     except asyncio.TimeoutError:
         print(f"期交所回應較慢，先開站（{STARTUP_TIMEOUT} 秒）")
+        late.append(asyncio.create_task(reload_when_done(startup)))
     find_rolls()
     print(f"啟動完成 {time.time() - t0:.1f} 秒：" + "、".join(
         f"{'近月' if m == 1 else '次月'} {f.sid} {len(f.bars)} 根 1 分 K／{len(f.daily)} 根日 K" for m, f in feeds.items()))
-    tasks = [asyncio.create_task(poller()), asyncio.create_task(backfill_history())]
+    tasks = [asyncio.create_task(poller()), asyncio.create_task(backfill_history()),
+             asyncio.create_task(maintain()), *late]
     yield
     for t in tasks:
         t.cancel()
@@ -605,6 +724,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=5)  # K 線 JSON 約可壓到 1/6
 
 
 def feed(m: int) -> Feed:
@@ -635,6 +755,7 @@ def quote(m: int = 1):
     f = feed(m)
     return {"ref": f.ref, "now": exch_now(), "poll": POLL_SEC, "contract": contract_month(f.sid),
             "spread": spread(), "near": contract_month(feeds[1].sid),
+            "src": state["src"], "err": state["err"],
             "rolls": sorted(({"to": k, **v} for k, v in rolls.items()), key=lambda r: r["t"])}
 
 
@@ -661,7 +782,8 @@ async def refresh():
         try:
             await poll_once()
         except Exception as e:
-            print("立即更新失敗：", e)
+            print("立即更新失敗：", err_text(e))
+            await set_src(None, e)
     return {"ok": True}
 
 

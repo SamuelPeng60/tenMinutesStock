@@ -34,6 +34,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,
 .badge{padding:2px 8px;border-radius:99px;border:1px solid var(--line);font-size:12px}
 .badge.live{color:#fca5a5;border-color:#7f1d1d}.badge.live::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--up);margin-right:5px;vertical-align:middle;animation:pulse 1.4s infinite}
 @keyframes pulse{50%{opacity:.25}}
+.badge.warn{color:#fde68a;border-color:#b45309;background:#451a03}
 </style>
 <header class="top">
   <h1>台指期 <small id="contract">TXF 近月</small></h1>
@@ -183,6 +184,8 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
 .osc #oscLg{display:flex;gap:10px;flex-wrap:wrap}
 .note{position:absolute;right:80px;bottom:36px;z-index:3;font-size:12px;color:var(--mute);pointer-events:none}
 .empty{position:absolute;inset:0;display:none;place-items:center;color:var(--mute);z-index:1}
+.demo-mark{position:absolute;inset:0;display:grid;place-items:center;z-index:3;pointer-events:none;font-size:min(12vw,96px);font-weight:700;color:#fde68a;opacity:.16}
+.demo-mark[hidden]{display:none}
 #vpLayer{position:absolute;left:0;top:0;z-index:1;pointer-events:none}
 #drawLayer{position:absolute;left:0;top:0;z-index:2;pointer-events:none;touch-action:none;overflow:hidden}
 #drawLayer.on{pointer-events:all;cursor:crosshair}
@@ -205,6 +208,7 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
     <span class="num" id="oscLg"></span>
   </div>
   <div class="empty" id="empty">此盤別目前沒有資料</div>
+  <div class="demo-mark" id="demoMark" hidden>模擬資料</div>
   <div class="note" id="note"></div>
 </main>
 <aside class="flow" id="flow" hidden aria-label="大單">
@@ -426,13 +430,14 @@ function renderAll(resetView) {
   }
   header(); legend();
 }
-function renderLast() { // 即時更新只動最後一根，不重設畫面
+function renderLast() { // 即時更新只動有變的 K 棒，不重設畫面
   const n = bars.length; compute();
   if (!bars.length) return;
-  if (bars.length < n) return renderAll(false);
-  const last = bars[bars.length-1];
-  candle.update(last); vol.update(volPt(last));
-  for (const k in ind) { const a = ind[k]; if (a.length) S[k].update(a[a.length-1]); }
+  if (!n || bars.length < n) return renderAll(false);
+  // 從上次畫的最後一根開始補到最新（分頁在背景時瀏覽器會暫停繪圖，回來時可能一次多了好幾根）
+  const from = bars[n-1].time;
+  for (const b of bars.slice(n-1)) { candle.update(b); vol.update(volPt(b)); }
+  for (const k in ind) { const a = ind[k]; let i = a.length; while (i > 0 && a[i-1].time >= from) i--; for (; i < a.length; i++) S[k].update(a[i]); }
   header(); if (!hovering) legend();
 }
 let pending = false;
@@ -597,7 +602,8 @@ function ptOf(e, magnet = true) { // 滑鼠位置 → 對齊 K 棒的時間 + �
   if (magnet && b) for (const v of [b.high, b.low]) { const yy = yOf(v); if (yy != null && Math.abs(yy - y) < 8) p = v; }
   return p == null ? null : { t: lToT(l), p: +(p - dOff()).toFixed(1), l, lr }; // 回傳近月價格
 }
-const mk = (tag, attrs, parent = layer) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); parent.appendChild(n); return n; };
+let root = layer; // 畫線目前要加到哪一層（見 drawFrame 的裁切）
+const mk = (tag, attrs, parent = root) => { const n = document.createElementNS(NS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); parent.appendChild(n); return n; };
 // ---------- 畫線顏色：10 色，每種工具記住自己的顏色（線預設橘、框框預設紅） ----------
 const BOX = css('--up');
 const PALETTE = ['#fb923c', '#ef4444', '#facc15', '#22c55e', '#22d3ee', '#3b82f6', '#a855f7', '#ec4899', '#e5e7eb', '#94a3b8'];
@@ -615,9 +621,13 @@ function label(x, y, txt, anchor, bg = DCOL) {
   t.style.fill = inkOn(bg);
   return { x: lx, y: y - h/2, w, h };
 }
+// 價格標籤：碰到副圖（標頭以下）就先不畫，圖往上拉、離開副圖後再出現；回傳 null 表示沒畫
+const oscY = () => (el.clientHeight - ts.height()) * OSC_TOP;
+const priceLabel = (x, y, txt, anchor, bg) => cfg.osc.on && y + 9 > oscY() ? null : label(x, y, txt, anchor, bg);
 // 價格標籤上蓋一層可點的透明框：點一下輸入價格（k：改哪個點的價格）
-const priceHit = (d, r, k) => mk('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: 'transparent', class: 'plbl', 'data-id': d.id, 'data-r': 'price', 'data-k': k })
-  .appendChild(document.createElementNS(NS, 'title')).textContent = '點一下輸入價格';
+const priceHit = (d, r, k) => { if (!r) return;
+  mk('rect', { x: r.x, y: r.y, width: r.w, height: r.h, fill: 'transparent', class: 'plbl', 'data-id': d.id, 'data-r': 'price', 'data-k': k })
+    .appendChild(document.createElementNS(NS, 'title')).textContent = '點一下輸入價格'; };
 function drawBox(d, isDraft) { // 框框：有顏色的邊、同色淡底，上下兩條邊的價格標在框的右邊
   const on = d.id === sel || isDraft, col = colorOf(d);
   const xa = xOf(d.a.t), xb = xOf(d.b.t), ya = yP(d.a.p), yb = yP(d.b.p);
@@ -626,9 +636,9 @@ function drawBox(d, isDraft) { // 框框：有顏色的邊、同色淡底，上�
   mk('rect', { x, y, width: w, height: h, fill: rgba(col, 0.12), stroke: col, 'stroke-width': on ? 2 : 1.5, 'stroke-dasharray': isDraft ? '5 4' : '' });
   if (!isDraft) mk('rect', { x, y, width: w, height: h, fill: 'none', stroke: 'transparent', 'stroke-width': 14, class: 'hit', 'data-id': d.id, 'data-r': 'line' });
   const hiK = d.a.p >= d.b.p ? 'a' : 'b', loK = hiK === 'a' ? 'b' : 'a'; // 上緣、下緣各是哪個點的價格
-  const r1 = label(x + w + 4, y, (d[hiK].p + dOff()).toFixed(0), 'start', col);
+  const r1 = priceLabel(x + w + 4, y, (d[hiK].p + dOff()).toFixed(0), 'start', col);
   if (!isDraft) priceHit(d, r1, hiK);
-  if (h > 4) { const r2 = label(x + w + 4, y + h, (d[loK].p + dOff()).toFixed(0), 'start', col); if (!isDraft) priceHit(d, r2, loK); }
+  if (h > 4) { const r2 = priceLabel(x + w + 4, y + h, (d[loK].p + dOff()).toFixed(0), 'start', col); if (!isDraft) priceHit(d, r2, loK); }
   if (on && !isDraft) for (const r of ['aa', 'bb', 'ab', 'ba']) { // r[0]：x 取哪個點，r[1]：y 取哪個點
     const cx = r[0] === 'a' ? xa : xb, cy = r[1] === 'a' ? ya : yb;
     mk('rect', { x: cx - 5, y: cy - 5, width: 10, height: 10, fill: 'var(--bg)', stroke: col, 'stroke-width': 2, class: 'hdl', 'data-id': d.id, 'data-r': r });
@@ -672,7 +682,7 @@ function drawOne(d, W, H, isDraft) {
   mk('line', { x1, y1, x2, y2, stroke: col, 'stroke-width': on ? 2 : 1.5, 'stroke-dasharray': dash });
   if (!isDraft) mk('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 14, class: 'hit', 'data-id': d.id, 'data-r': 'line' });
   if (d.type === 'h') { // 價格標籤：點一下可以直接輸入價格
-    const r = label(W - 2, y1, (d.a.p + dOff()).toFixed(0), 'end', col);
+    const r = priceLabel(W - 2, y1, (d.a.p + dOff()).toFixed(0), 'end', col);
     if (!isDraft) priceHit(d, r, 'a');
   }
   if (d.type === 'v') label(x1, H - 11, fmtT(d.a.t), 'middle', col);
@@ -693,8 +703,12 @@ function drawFrame() {
   layer.textContent = '';
   mk('rect', { width: W, height: H, fill: 'transparent' });
   if (!bars.length) return;
-  if (!hideLines) for (const d of drawings) drawOne(d, W, H, false);
-  if (draft && (draft.b || (draft.pts && draft.pts.length > 1))) drawOne(draft, W, H, true);
+  // 副圖開著時，畫線裁切在副圖上緣以內（看不到的部分也點不到）；垂直線標的是時間，照樣貫穿副圖
+  mk('rect', { width: W, height: cfg.osc.on ? oscY() : H }, mk('clipPath', { id: 'drawClip' }));
+  const clipped = mk('g', { 'clip-path': 'url(#drawClip)' });
+  const draw = (d, isDraft) => { root = d.type === 'v' ? layer : clipped; try { drawOne(d, W, H, isDraft); } finally { root = layer; } };
+  if (!hideLines) for (const d of drawings) draw(d, false);
+  if (draft && (draft.b || (draft.pts && draft.pts.length > 1))) draw(draft, true);
 }
 requestAnimationFrame(drawFrame);
 // 顏色按鈕顯示：選取的線 → 那條線的顏色；正在用的工具 → 該工具的顏色；否則斜線的顏色
@@ -735,6 +749,7 @@ layer.addEventListener('pointerdown', e => {
   e.preventDefault(); // 這會讓輸入框收不到失焦，所以自己先套用
   flushPrice();
   if (tool) {
+    if (tool !== 'v' && cfg.osc.on && e.clientY - layer.getBoundingClientRect().top > oscY()) return; // 副圖上不能下筆：畫了也看不到
     const pt = ptOf(e); if (!pt) return;
     if (tool === 'h' || tool === 'v') return commit({ type: tool, a: { t: pt.t, p: pt.p } });
     if (tool === 'free') { // 任意線：時間用滑鼠的實際位置（不對齊 K 棒），價格不吸附高低點
@@ -1039,8 +1054,24 @@ function applyFix(list) {
   renderAll(false);
 }
 
-// ---------- 資料來源：先試後端（server.py），失敗就用模擬資料 ----------
-const setMode = (txt, live) => { const m = $('mode'); m.textContent = txt; m.className = 'badge' + (live ? ' live' : ''); };
+// ---------- 資料來源：後端（server.py 或 server_taifex.py）；沒有後端的展示頁才用模擬資料 ----------
+const setMode = (txt, cls = '', title = '') => { const m = $('mode'); m.textContent = txt; m.className = 'badge ' + cls; m.title = title; };
+// 燈號要兩段都通才算即時：瀏覽器 ↔ 伺服器（wsUp）、伺服器 ↔ 行情來源（src：ok／backup／down）
+let wsUp = false, src = 'ok', srcErr = '', noteTxt = '';
+function showSrc() {
+  if (!live) return;
+  const last = base[base.length-1], at = last ? `，價格停在 ${hhmm(last.pt || last.t)}` : '';
+  if (!wsUp) setMode('重新連線中…', 'warn');
+  else if (src === 'down') setMode('資料來源中斷', 'warn', srcErr);
+  else if (src === 'backup') setMode('備援行情', 'warn', '行情資訊網連不上，改用期交所首頁行情：只有近月會更新');
+  else setMode(srcLabel, 'live');
+  $('note').textContent = !wsUp ? `與伺服器斷線${at}` : src === 'down' ? `${srcErr || '資料來源中斷'}${at}` : src === 'backup' && cfg.m === 2 ? `備援行情沒有次月${at}` : noteTxt;
+}
+function setSrc(s, err) { // 來源中斷後恢復：重新載入，補上中斷期間的 K 棒
+  const back = src === 'down' && s !== 'down';
+  src = s; srcErr = err || ''; showSrc();
+  if (back && live) loadData(false);
+}
 let srcLabel = 'Shioaji 即時';
 const getJSON = async url => { try { const r = await fetch(url, { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch { return null; } };
 let contractMon = null; // 目前月份的到期年月，例 "202701"
@@ -1056,6 +1087,7 @@ async function syncQuote() { // 參考價 + 用伺服器提供的期交所時間
   if (q.spread != null && q.spread !== spread) { spread = q.spread; changed(); }
   showContract();
   if (q.poll) pollSec = q.poll;
+  if (q.src) { src = q.src; srcErr = q.err || ''; }
   if (q.now) skewMs = q.now * 1000 - (t0 + Date.now()) / 2;
 }
 // 載入 K 線。first=false 時保持目前畫面位置（以最右邊為準）
@@ -1072,7 +1104,8 @@ async function loadData(first) {
   const sawAll = !rng || rng.from <= 0; // 原本整份資料都在畫面內（例如背景補資料前）→ 用預設畫面
   base = d; renderAll(sawAll);
   if (!sawAll) { const k = bars.length - oldN; ts.setVisibleLogicalRange({ from: rng.from + k, to: rng.to + k }); }
-  if (first) $('note').textContent = taifex ? `期交所公開資料，每 ${pollSec} 秒即時更新` : '';
+  noteTxt = taifex ? `期交所公開資料，每 ${pollSec} 秒即時更新` : '';
+  showSrc();
   return true;
 }
 let live = false;
@@ -1086,7 +1119,7 @@ async function switchMonth() { // 切換近月／次月：清掉舊月份的資�
 }
 async function tryLive() {
   if (!await loadData(true)) return false;
-  live = true; setMode(srcLabel, true); connectWS(); setInterval(syncQuote, 10 * 60 * 1000); return true;
+  live = true; setMode('連線中…'); connectWS(); setInterval(() => syncQuote().then(showSrc), 10 * 60 * 1000); return true;
 }
 $('refresh').addEventListener('click', async () => {
   const b = $('refresh'); b.disabled = true; b.textContent = '更新中…';
@@ -1095,17 +1128,17 @@ $('refresh').addEventListener('click', async () => {
   b.textContent = ok ? '已更新' : '連線失敗';
   setTimeout(() => { b.textContent = '立即更新'; b.disabled = false; }, 1200);
 });
-let wsDelay = 1000;
+let wsDelay = 1000, wsOnce = false;
 function connectWS() {
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + location.pathname.replace(/[^/]*$/, '') + 'ws');
-  ws.onopen = () => { wsDelay = 1000; setMode(srcLabel, true); };
-  ws.onmessage = e => { try { const x = JSON.parse(e.data); if (!x.reload && (x.m || 1) !== cfg.m) return; if (x.reload) loadData(false); else if (x.ref) { refPx = x.ref; header(); } else if (x.fix) applyFix(x.fix); else { applyTick(x.t, x.p, x.v); addFlow(x); } } catch {} };
-  ws.onclose = () => { setMode('重新連線中…', false); setTimeout(connectWS, wsDelay); wsDelay = Math.min(wsDelay*2, 30000); };
+  ws.onopen = () => { wsDelay = 1000; wsUp = true; showSrc(); if (wsOnce) loadData(false); wsOnce = true; }; // 重新連上：補回斷線期間的 K 棒
+  ws.onmessage = e => { try { const x = JSON.parse(e.data); if (x.src) return setSrc(x.src, x.err); if (!x.reload && (x.m || 1) !== cfg.m) return; if (x.reload) loadData(false); else if (x.ref) { refPx = x.ref; header(); } else if (x.fix) applyFix(x.fix); else { applyTick(x.t, x.p, x.v); addFlow(x); } } catch {} };
+  ws.onclose = () => { wsUp = false; showSrc(); setTimeout(connectWS, wsDelay); wsDelay = Math.min(wsDelay*2, 30000); };
 }
 
 // ---------- 大單面板 ----------
 // 免 API 版：每次取樣（約 2 秒）的成交量合計 + 伺服器推估的方向，不是真正的單筆大單。
-// 換成 Shioaji 版後，每筆 tick 的口數就是真的單筆成交（方向之後再接內外盤）。
+// Shioaji 版：每筆 tick 就是真的單筆成交，方向用內外盤；伺服器只回傳門檻以上的，所以改門檻要重抓。
 let flow = [], pollSec = 2, flowNewT = 0;
 if (!(cfg.big >= 1)) cfg.big = 30;
 const hms = t => { const d = new Date(t*1000), p = n => String(n).padStart(2, '0'); return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`; };
@@ -1123,7 +1156,7 @@ function renderFlow() {
           return `<tr${x.t === flowNewT ? ' class="new"' : ''}><td>${hms(x.t)}</td><td class="${c}">${txt}</td><td class="${c}">${x.v}</td><td>${x.p.toLocaleString()}</td></tr>`; }).join('')
       + '</tbody></table>'
     : `<p class="empty-msg">本盤還沒有 ≥ ${cfg.big} 口的成交</p>`;
-  $('flowHint').textContent = `本盤累計。每 ${pollSec} 秒取樣一次，口數是這段時間的合計（可能是多筆小單）；方向由成交價對比上一刻的買賣價推估。伺服器重開後從頭累積。`;
+  $('flowHint').textContent = !srcLabel.startsWith('期交所') ? '本盤累計。口數是單筆成交，方向為內外盤（外盤＝買、內盤＝賣）。伺服器重開後從頭累積。' : `本盤累計。每 ${pollSec} 秒取樣一次，口數是這段時間的合計（可能是多筆小單）；方向由成交價對比上一刻的買賣價推估。伺服器重開後從頭累積。`;
 }
 function addFlow(x) {
   if (!x.v) return;
@@ -1132,17 +1165,17 @@ function addFlow(x) {
   flow.push({ t: x.t, p: x.p, v: x.v, s: x.s || 0 });
   if (x.v >= cfg.big) { flowNewT = x.t; renderFlow(); flowNewT = 0; }
 }
-async function loadFlow() { const m = cfg.m, x = await getJSON(`api/flow?m=${m}`); if (Array.isArray(x) && m === cfg.m) { flow = x; renderFlow(); } }
+async function loadFlow() { const m = cfg.m, x = await getJSON(`api/flow?m=${m}&min=${cfg.big}`); if (Array.isArray(x) && m === cfg.m) { flow = x; renderFlow(); } }
 function setFlow(on) { cfg.flow = on; save(); $('flow').hidden = !on; $('flowBtn').setAttribute('aria-pressed', on); renderFlow(); }
 $('flowBtn').addEventListener('click', () => setFlow(!cfg.flow));
 $('bigMin').value = cfg.big;
-$('bigMin').addEventListener('input', e => { const n = Math.floor(+e.target.value); if (n >= 1) { cfg.big = n; save(); renderFlow(); } });
+$('bigMin').addEventListener('input', e => { const n = Math.floor(+e.target.value); if (n >= 1) { cfg.big = n; save(); renderFlow(); if (live) loadFlow(); } });
 setFlow(!!cfg.flow);
 
 function gauss() { let u = 0, v = 0; while (!u) u = Math.random(); while (!v) v = Math.random(); return Math.sqrt(-2*Math.log(u)) * Math.cos(2*Math.PI*v); }
 function startDemo() {
-  setMode('模擬資料', false);
-  $('note').textContent = '模擬資料：未連上 server.py，價格為隨機產生';
+  setMode('模擬資料', 'warn'); $('demoMark').hidden = false;
+  $('note').textContent = '模擬資料：沒有連上伺服器，價格為隨機產生';
   const now = nowL(), today0 = now - mod(now), lastMin = now - (now % 60);
   let p = 23000, anchor = 23000;
   const push = (a, b) => { for (let t = a; t < b && t <= lastMin; t += 60) {
@@ -1161,7 +1194,20 @@ function startDemo() {
 }
 
 syncUI(); showContract();
-tryLive().then(ok => { if (!ok) startDemo(); });
+// 自己的伺服器（http）連不上時不顯示假價格，每 5 秒重試；直接開檔案或放在展示網站（https）才用模擬資料
+async function start() {
+  if (await tryLive()) return;
+  if (location.protocol !== 'http:') {
+    startDemo();
+    if (location.protocol === 'https:') setInterval(async () => { const q = await getJSON('api/quote'); if (q && 'near' in q) location.reload(); }, 15000);
+    return;
+  }
+  const box = $('empty'), txt = box.textContent;
+  setMode('連不上伺服器', 'warn'); box.textContent = '連不上伺服器或沒有資料，每 5 秒自動重試…'; box.style.display = 'grid';
+  do await new Promise(r => setTimeout(r, 5000)); while (!await tryLive());
+  box.textContent = txt;
+}
+start();
 }
 </script>
 </body>
