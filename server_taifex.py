@@ -57,6 +57,8 @@ DAILY_URL = "https://www.taifex.com.tw/cht/3/futDataDown"
 WWW_QUOTES = "https://www.taifex.com.tw/cht/quotesApi/getQuotes"  # 期交所首頁的商品行情表（備援）
 UA = {"User-Agent": "Mozilla/5.0"}
 POLL_SEC = float(os.getenv("TAIFEX_POLL_SEC", "2"))
+QUOTE_TIMEOUT = 4  # 即時報價最多等幾秒，逾時就換備援
+MIS_RETRY_SEC = 10  # 換到備援後，隔幾秒再試主要來源
 DATA_FILE = HERE / "taifex_1m.json"
 HIST_DAYS = 10       # 背景從逐筆成交檔補幾個交易日
 HIST_LOOKBACK = 18   # 最多往前找幾個日曆天
@@ -135,10 +137,10 @@ def merge(bars: list[dict], new: list[dict], overwrite: bool = True) -> list[dic
     return changed
 
 
-def post(path: str, payload: dict) -> dict:
+def post(path: str, payload: dict, timeout: float = 15) -> dict:
     req = urllib.request.Request(MIS + path, data=json.dumps(payload).encode(),
                                  headers={"Content-Type": "application/json", **UA})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         d = json.load(r)
         date = r.headers.get("Date")
     if date:  # 用期交所伺服器時間校正本機時鐘（Date 只到秒，補 0.5 秒）
@@ -197,7 +199,7 @@ async def set_src(kind: str | None, err: Exception | None = None):
 def quote_list(mkt: str) -> list[dict]:
     return post("getQuoteList", {"MarketType": mkt, "SymbolType": "F", "KindID": "1", "CID": "TXF",
                                  "ExpireMonth": "", "RowSize": "全部", "PageNo": "", "SortColumn": "",
-                                 "AscDesc": "A"}).get("QuoteList") or []
+                                 "AscDesc": "A"}, timeout=QUOTE_TIMEOUT).get("QuoteList") or []
 
 
 def www_quote_list(mkt: str) -> list[dict]:
@@ -620,8 +622,8 @@ async def poll_once():
                 await set_src("ok")
             except Exception as e:
                 if not state["mis_down_until"]:
-                    print(f"行情資訊網連不上（{err_text(e)}），改用期交所首頁行情（只有近月），每 60 秒試一次主要來源")
-                state["mis_down_until"] = time.time() + 60
+                    print(f"行情資訊網連不上（{err_text(e)}），改用期交所首頁行情（只有近月），每 {MIS_RETRY_SEC} 秒試一次主要來源")
+                state["mis_down_until"] = time.time() + MIS_RETRY_SEC
         if quotes is None:
             quotes = await asyncio.to_thread(www_quote_list, mkt)
             await set_src("backup")
