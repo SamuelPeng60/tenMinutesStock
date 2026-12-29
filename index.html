@@ -121,6 +121,8 @@ button:focus-visible{outline:2px solid var(--ma10);outline-offset:2px}
       <button class="tool" id="colorBtn" aria-expanded="false" aria-controls="colorPop" title="畫線顏色"><span class="sw" id="colorSw"></span>顏色 ▾</button>
       <div class="pop cpop" id="colorPop" hidden role="dialog" aria-label="畫線顏色"></div>
     </div>
+    <button class="tool" id="undoLine" disabled title="復原上一步畫線（Ctrl+Z）">復原</button>
+    <button class="tool" id="redoLine" disabled title="重做（Ctrl+Y 或 Ctrl+Shift+Z）">重做</button>
     <button class="tool" id="delLine" disabled title="刪除選取的線（Delete 鍵）">刪除</button>
     <button class="tool" id="hideLine" aria-pressed="false" title="暫時隱藏所有畫線（快捷鍵 H），再按一次顯示">隱藏線</button>
     <button class="tool" id="clrLine" title="清除所有畫線">清除全部</button>
@@ -540,7 +542,27 @@ tick(); setInterval(tick, 1000);
 // 端點存成（時間, 價格），切換週期或盤別時線會留在同一個時間與價位
 const DKEY = 'txf-draw-v1', NS = 'http://www.w3.org/2000/svg', DCOL = css('--draw');
 let drawings = []; try { drawings = JSON.parse(localStorage.getItem(DKEY)) || []; } catch {}
-const saveDraw = () => { try { localStorage.setItem(DKEY, JSON.stringify(drawings)); } catch {} };
+// 復原／重做：每次存檔時內容有變，就把變更前的整份畫線記下來（只在記憶體，重新整理會清空）
+const UNDO_MAX = 100;
+let saved = JSON.stringify(drawings), undoStack = [], redoStack = [];
+const syncUndo = () => { $('undoLine').disabled = !undoStack.length; $('redoLine').disabled = !redoStack.length; };
+function saveDraw(undoable = true) { // undoable=false：換月自動調整價格，不算使用者的一步
+  const s = JSON.stringify(drawings); if (s === saved) return;
+  if (undoable) { undoStack.push(saved); if (undoStack.length > UNDO_MAX) undoStack.shift(); redoStack = []; }
+  saved = s; syncUndo();
+  try { localStorage.setItem(DKEY, s); } catch {}
+}
+function stepUndo(from, to) {
+  if (drag) return; // 正在拖曳：等放開
+  flushPrice();
+  if (draft) { draft = null; return changed(); } // 畫到一半：先取消這一筆
+  if (!from.length) return;
+  to.push(saved); drawings = JSON.parse(from.pop());
+  rebase(drawings); saved = null; saveDraw(false); // 那一步若是換月前的，換成目前近月的價格
+  if (!drawings.some(d => d.id === sel)) sel = null;
+  if (hideLines) setHidden(false); else changed();
+}
+const undo = () => stepUndo(undoStack, redoStack), redo = () => stepUndo(redoStack, undoStack);
 let tool = null, sel = null, draft = null, drag = null, ver = 0;
 // 畫線一律存「近月價格」；在次月畫面上顯示時加上價差（次月 − 近月），在次月畫的線則先扣掉價差再存
 let spread = null; // 由伺服器提供
@@ -578,7 +600,7 @@ function syncRolls(near, list) {
   if (!near) return;
   if (near !== nearMon) flushPrice(); // 換月會改線的價格：先把輸入框套用掉，免得之後被舊值蓋回去
   nearMon = near; rolls = (list || []).slice().sort((a, b) => a.t - b.t);
-  if (rebase(drawings)) { saveDraw(); changed(); }
+  if (rebase(drawings)) { saveDraw(false); changed(); }
 }
 const layer = $('drawLayer'), ts = chart.timeScale();
 const ivS = () => cfg.iv * 60;
@@ -850,6 +872,8 @@ function editPrice(d, box, k) {
 const delSel = () => { if (!sel) return; drawings = drawings.filter(d => d.id !== sel); sel = null; saveDraw(); changed(); };
 $('drawTools').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.tool) setTool(tool === b.dataset.tool ? null : b.dataset.tool);
+  else if (b.id === 'undoLine') undo(); // 復原、重做不收起選單，方便連按
+  else if (b.id === 'redoLine') redo();
   else if (b.id === 'delLine') delSel();
   else if (b.id === 'hideLine') setHidden(!hideLines);
   else if (b.id === 'clrLine' && drawings.length) askClear();
@@ -863,7 +887,7 @@ document.addEventListener('pointerdown', e => { if (!e.target.closest('.dd') && 
 // 清除全部：用頁面內的對話框確認（瀏覽器的 confirm 可能被勾選「不要再顯示」而直接跳過），預設焦點在「取消」
 function askClear() {
   const d = $('clrDlg');
-  $('clrMsg').textContent = `確定要清除全部 ${drawings.length} 條線嗎？清除後無法復原。`;
+  $('clrMsg').textContent = `確定要清除全部 ${drawings.length} 條線嗎？清除後可以按 Ctrl+Z 復原（重新整理網頁前有效）。`;
   d.returnValue = '';
   d.onclose = () => { if (d.returnValue === 'ok') { drawings = []; sel = null; saveDraw(); changed(); } };
   d.showModal();
@@ -949,6 +973,10 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Escape' && !$('colorPop').hidden) return showColors(false);
   if (e.key === 'Escape' && DDS.some(m => !$(m).hidden)) return openDD(null);
   if (e.target.closest && e.target.closest('input,textarea')) return;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+    const z = e.key.toLowerCase() === 'z' || e.code === 'KeyZ', y = e.key.toLowerCase() === 'y' || e.code === 'KeyY'; // code：中文輸入法開著時 key 可能不是字母
+    if (z || y) { e.preventDefault(); return y || e.shiftKey ? redo() : undo(); }
+  }
   if (e.key === 'Escape') { setTool(null); if (sel) { sel = null; changed(); } }
   if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) setHidden(!hideLines);
   if ((e.key === 'Delete' || e.key === 'Backspace') && sel) { e.preventDefault(); delSel(); }
